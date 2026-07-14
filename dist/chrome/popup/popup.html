@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>StreamShield</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="popup-container">
+
+    <!-- ─── HEADER ─── -->
+    <header class="header">
+      <div class="header-brand">
+        <div class="header-logo" aria-hidden="true">🛡️</div>
+        <div class="header-text">
+          <h1 class="header-title">StreamShield</h1>
+          <p class="header-tagline">AI Smart Skip &amp; Guard</p>
+        </div>
+      </div>
+      <div class="header-actions">
+        <select id="theme-selector" class="theme-select" title="Select UI Theme">
+          <option value="dark">🛡️ Dark Neon</option>
+          <option value="github">🐙 GitHub</option>
+          <option value="gitea">🍵 Gitea</option>
+          <option value="youtube">▶️ YouTube</option>
+          <option value="netflix">🍿 Netflix</option>
+          <option value="amazon">📦 Prime Video</option>
+          <option value="disney">✨ Disney+</option>
+          <option value="starwars">⚔️ Star Wars</option>
+          <option value="cyberpunk">⚡ Cyberpunk</option>
+          <option value="dracula">🦇 Dracula</option>
+          <option value="nord">❄️ Nord Frost</option>
+          <option value="monokai">🎨 Monokai</option>
+          <option value="matrix">📟 Matrix</option>
+          <option value="sunset">🌅 Sunset Glow</option>
+        </select>
+        <div class="master-toggle" id="master-toggle-wrap">
+          <label class="toggle-switch" for="master-toggle" title="Master Shield On/Off">
+            <input type="checkbox" id="master-toggle" />
+            <span class="toggle-slider"></span>
+          </label>
+        </div>
+      </div>
+    </header>
+
+    <!-- ─── LIVE STREAMING CONTEXT PILL ─── -->
+    <div class="active-context" id="active-context">
+      <span class="context-dot" id="context-dot"></span>
+      <span class="context-text" id="context-text">Detecting player...</span>
+    </div>
+
+    <!-- ─── NAVIGATION TABS ─── -->
+    <nav class="nav-tabs" role="tablist">
+      <button class="nav-tab active" data-tab="tab-filters" role="tab" aria-selected="true" type="button">
+        🛡️ Filters
+      </button>
+      <button class="nav-tab" data-tab="tab-insights" role="tab" aria-selected="false" type="button">
+        📊 Insights
+      </button>
+      <button class="nav-tab" data-tab="tab-custom" role="tab" aria-selected="false" type="button">
+        ➕ Custom
+      </button>
+    </nav>
+
+    <!-- ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+       TAB 1: FILTERS & MODES
+       ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ -->
+    <!-- ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+       TAB 1: FILTERS & MODES
+       ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ -->
+    <section class="tab-panel active" id="tab-filters" role="tabpanel">
+      <!-- CATEGORY TOGGLES -->
+      <section class="categories" id="categories-section" aria-label="Skip categories">
+        <!-- Injected by popup.js -->
+      </section>
+
+      <!-- ADVANCED SKIP OPTIONS -->
+      <section class="options-group">
+        <div class="group-title">Skip Mode</div>
+        <div class="segmented-control">
+          <label class="segmented-option">
+            <input type="radio" name="skipMode" value="auto" id="mode-auto" checked />
+            <span class="segmented-label">⚡ Auto Skip</span>
+          </label>
+          <label class="segmented-option">
+            <input type="radio" name="skipMode" value="prompt" id="mode-prompt" />
+            <span class="segmented-label">🔔 Prompt First</span>
+          </label>
+        </div>
+
+        <div class="toggle-row">
+          <div class="toggle-row-info">
+            <span class="toggle-row-label">🔊 Mute Horror Audio</span>
+            <span class="toggle-row-sub">Dampen spikes during jumpscares</span>
+          </div>
+          <label class="toggle-switch" for="toggle-mute">
+            <input type="checkbox" id="toggle-mute" />
+            <span class="toggle-slider"></span>
+          </label>
+        </div>
+      </section>
+    </section>
+
+    <!-- ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+       TAB 2: INSIGHTS & TIME SAVED
+       ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ -->
+    <section class="tab-panel" id="tab-insights" role="tabpanel">
+      <div class="stat-hero">
+        <div class="stat-hero-number" id="total-time-saved">0 mins</div>
+        <div class="stat-hero-label">Total Time Saved by StreamShield</div>
+      </div>
+
+      <!-- USAGE METER -->
+      <section class="usage-section" id="usage-section" aria-label="Usage meter">
+        <div class="usage-header">
+          <span class="usage-label">Monthly Skips</span>
+          <span class="usage-count" id="usage-count">0 / 15 used</span>
+        </div>
+        <div class="usage-bar-track">
+          <div class="usage-bar-fill" id="usage-bar-fill" role="progressbar"
+               aria-valuenow="0" aria-valuemin="0" aria-valuemax="15"
+               style="width: 0%"></div>
+        </div>
+        <p class="usage-hint" id="usage-hint"></p>
+      </section>
+
+      <!-- CATEGORY TIME BREAKDOWN -->
+      <div class="breakdown-section">
+        <div class="group-title">Time Saved by Category</div>
+        <div class="breakdown-list" id="category-breakdown">
+          <!-- Injected dynamically by popup.js -->
+        </div>
+      </div>
+    </section>
+
+    <!-- ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+       TAB 3: CUSTOM SKIP SEGMENT CREATOR
+       ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ -->
+    <section class="tab-panel" id="tab-custom" role="tabpanel">
+      <div class="custom-creator">
+        <p class="custom-intro">Add a custom skip rule for the active video:</p>
+
+        <form class="custom-form" id="custom-skip-form">
+          <div class="form-row">
+            <div class="form-field">
+              <label for="custom-start">Start (mm:ss)</label>
+              <input type="text" id="custom-start" placeholder="01:30" required />
+            </div>
+            <div class="form-field">
+              <label for="custom-end">End (mm:ss)</label>
+              <input type="text" id="custom-end" placeholder="02:15" required />
+            </div>
+          </div>
+
+          <div class="form-field">
+            <label for="custom-category">Category</label>
+            <select id="custom-category">
+              <option value="filler">💤 Filler &amp; Fluff</option>
+              <option value="gore">🩸 Gore &amp; Violence</option>
+              <option value="horror">👻 Horror &amp; Jumpscares</option>
+              <option value="nsfw">🔞 NSFW / Explicit</option>
+            </select>
+          </div>
+
+          <div class="form-field">
+            <label for="custom-label">Description (Optional)</label>
+            <input type="text" id="custom-label" placeholder="e.g. Boring intro dialogue" />
+          </div>
+
+          <button class="btn-submit-custom" type="submit" id="btn-add-segment">
+            ➕ Add Skip Segment
+          </button>
+        </form>
+
+        <div class="custom-status" id="custom-status"></div>
+
+        <div class="custom-list-section" id="custom-list-section">
+          <div class="group-title">Active Video Custom Segments</div>
+          <div class="custom-segments-list" id="custom-segments-list">
+            <!-- Dynamically populated by popup.js -->
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ─── PREMIUM CTA ─── -->
+    <section class="premium-section" id="premium-section" aria-label="Upgrade to premium">
+      <button class="premium-cta" id="premium-cta" type="button">
+        ⚡ Upgrade to Premium
+      </button>
+      <p class="premium-subtext">Unlock unlimited skips &amp; all categories</p>
+    </section>
+
+    <!-- ─── FOOTER ─── -->
+    <footer class="footer">
+      <span class="footer-version" id="footer-version">v1.0.0</span>
+      <span class="footer-credit">StreamShield AI</span>
+    </footer>
+
+  </div>
+
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

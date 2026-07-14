@@ -1,0 +1,57 @@
+{
+  "manifest_version": 3,
+  "name": "StreamShield — AI Smart Skip & Filter",
+  "version": "1.0.0",
+  "description": "AI-powered content filter that automatically skips filler, gore, horror, and NSFW scenes on Netflix and YouTube. Take control of your viewing experience.",
+  "action": {
+    "default_popup": "popup/popup.html",
+    "default_title": "StreamShield"
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "background": {
+    "scripts": [
+      "background/service-worker.js"
+    ],
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "*://*.netflix.com/*",
+        "*://*.youtube.com/*"
+      ],
+      "js": [
+        "content/content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "streamshield@yourdomain.com"
+    }
+  },
+  "permissions": [
+    "storage",
+    "tabs"
+  ],
+  "host_permissions": [
+    "*://*.netflix.com/*",
+    "*://*.youtube.com/*"
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "data/skip-maps.json"
+      ],
+      "matches": [
+        "*://*.netflix.com/*",
+        "*://*.youtube.com/*"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,176 @@
+{
+  "youtube:dQw4w9WgXcQ": {
+    "platform": "youtube",
+    "videoId": "dQw4w9WgXcQ",
+    "title": "Rick Astley - Never Gonna Give You Up",
+    "segments": [
+      {
+        "startTime": 0,
+        "endTime": 5,
+        "category": "filler",
+        "label": "Intro padding before the music starts"
+      },
+      {
+        "startTime": 42,
+        "endTime": 58,
+        "category": "filler",
+        "label": "Repetitive chorus section"
+      }
+    ]
+  },
+  "youtube:jNQXAC9IVRw": {
+    "platform": "youtube",
+    "videoId": "jNQXAC9IVRw",
+    "title": "Me at the zoo",
+    "segments": [
+      {
+        "startTime": 5,
+        "endTime": 12,
+        "category": "filler",
+        "label": "Extended zoo ambient footage"
+      }
+    ]
+  },
+  "youtube:DEMO_VIDEO_001": {
+    "platform": "youtube",
+    "videoId": "DEMO_VIDEO_001",
+    "title": "Demo: Horror Movie Review",
+    "segments": [
+      {
+        "startTime": 10,
+        "endTime": 25,
+        "category": "filler",
+        "label": "Long sponsor segment"
+      },
+      {
+        "startTime": 60,
+        "endTime": 75,
+        "category": "horror",
+        "label": "Jumpscare compilation clip"
+      },
+      {
+        "startTime": 120,
+        "endTime": 140,
+        "category": "gore",
+        "label": "Graphic scene breakdown"
+      },
+      {
+        "startTime": 200,
+        "endTime": 215,
+        "category": "nsfw",
+        "label": "Explicit scene discussion with clips"
+      },
+      {
+        "startTime": 300,
+        "endTime": 320,
+        "category": "filler",
+        "label": "Outro and channel promotions"
+      }
+    ]
+  },
+  "netflix:81040344": {
+    "platform": "netflix",
+    "videoId": "81040344",
+    "title": "Stranger Things S4E1",
+    "seriesId": "stranger-things",
+    "episode": 1,
+    "segments": [
+      {
+        "startTime": 120,
+        "endTime": 185,
+        "category": "filler",
+        "label": "Extended high school hallway scene with no plot advancement"
+      },
+      {
+        "startTime": 340,
+        "endTime": 365,
+        "category": "horror",
+        "label": "Sudden Vecna jumpscare with loud audio cue"
+      },
+      {
+        "startTime": 780,
+        "endTime": 820,
+        "category": "gore",
+        "label": "Graphic body contortion death scene"
+      },
+      {
+        "startTime": 1200,
+        "endTime": 1260,
+        "category": "filler",
+        "label": "Drawn-out emotional flashback montage"
+      },
+      {
+        "startTime": 2100,
+        "endTime": 2145,
+        "category": "horror",
+        "label": "Upside Down creature chase with jumpscares"
+      }
+    ]
+  },
+  "netflix:81040345": {
+    "platform": "netflix",
+    "videoId": "81040345",
+    "title": "Stranger Things S4E2",
+    "seriesId": "stranger-things",
+    "episode": 2,
+    "segments": [
+      {
+        "startTime": 90,
+        "endTime": 150,
+        "category": "filler",
+        "label": "Recap of previous episode events"
+      },
+      {
+        "startTime": 500,
+        "endTime": 530,
+        "category": "gore",
+        "label": "Autopsy scene with graphic detail"
+      },
+      {
+        "startTime": 1500,
+        "endTime": 1540,
+        "category": "horror",
+        "label": "Nightmare sequence with sudden scream"
+      }
+    ]
+  },
+  "netflix:80100172": {
+    "platform": "netflix",
+    "videoId": "80100172",
+    "title": "The Witcher S1E1",
+    "seriesId": "the-witcher",
+    "episode": 1,
+    "segments": [
+      {
+        "startTime": 60,
+        "endTime": 95,
+        "category": "filler",
+        "label": "Slow tavern exposition scene"
+      },
+      {
+        "startTime": 300,
+        "endTime": 340,
+        "category": "gore",
+        "label": "Brutal sword fight with dismemberment"
+      },
+      {
+        "startTime": 900,
+        "endTime": 945,
+        "category": "nsfw",
+        "label": "Intimate scene in the bathhouse"
+      },
+      {
+        "startTime": 1800,
+        "endTime": 1850,
+        "category": "gore",
+        "label": "Monster attack with graphic injuries"
+      },
+      {
+        "startTime": 2400,
+        "endTime": 2440,
+        "category": "filler",
+        "label": "Extended horse riding transition"
+      }
+    ]
+  }
+}
