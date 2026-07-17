@@ -34,7 +34,7 @@
   --transition-fast: 0.15s ease;
   --transition-normal: 0.25s ease;
 
-  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji", "Twemoji", "Android Emoji", "EmojiSymbols";
 }
 
 /* ─── 14 Complete Color Themes ─── */
@@ -186,6 +186,10 @@ body[data-theme="sunset"] {
   box-sizing: border-box;
   margin: 0;
   padding: 0;
+}
+
+select, option, input, button {
+  font-family: inherit;
 }
 
 body {

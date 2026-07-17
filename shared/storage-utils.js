@@ -5,10 +5,20 @@
 
 import { STORAGE_KEYS as KEYS, LIMITS, DEFAULT_PREFS } from './constants.js';
 
-/** Cross-browser API safeguard initializer */
-const browserAPI = typeof globalThis.browser !== 'undefined'
-  ? globalThis.browser
-  : (typeof chrome !== 'undefined' ? chrome : null);
+/**
+ * Cross-browser API safeguard initializer.
+ *
+ * Vivaldi and Brave expose a `globalThis.browser` object, but it is
+ * NOT a complete, Promise-based WebExtension polyfill like Firefox's.
+ * We must prefer `chrome` whenever it has `chrome.runtime` (all
+ * Chromium-based browsers including Vivaldi/Brave), and only fall
+ * back to `browser` for true Gecko/Firefox environments.
+ */
+const browserAPI = (() => {
+  if (typeof chrome !== 'undefined' && chrome.runtime) return chrome;
+  if (typeof globalThis.browser !== 'undefined') return globalThis.browser;
+  return null;
+})();
 
 /**
  * Get the current month key in "YYYY-MM" format.

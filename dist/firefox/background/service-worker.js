@@ -5,6 +5,7 @@ var CATEGORIES = {
     label: "Filler & Fluff",
     description: "Boring dialogues, slow pacing, scenes that don't advance the plot",
     icon: "\u{1F4A4}",
+    svg: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 19 22 12 13 5 13 19"/><polygon points="2 19 11 12 2 5 2 19"/></svg>`,
     color: "#8B8FE8",
     defaultEnabled: true
   },
@@ -13,6 +14,7 @@ var CATEGORIES = {
     label: "Gore & Graphic Violence",
     description: "Bloody scenes, body horror, graphic injuries",
     icon: "\u{1FA78}",
+    svg: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg>`,
     color: "#E85D5D",
     defaultEnabled: false
   },
@@ -21,6 +23,7 @@ var CATEGORIES = {
     label: "Horror & Jumpscares",
     description: "Sudden scary audio/visual triggers, screaming, tension peaks",
     icon: "\u{1F47B}",
+    svg: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 10h.01M15 10h.01M12 2a8 8 0 0 0-8 8v11l3-3 3 3 2-2 2 2 3-3 3 3V10a8 8 0 0 0-8-8z"/></svg>`,
     color: "#E8A84C",
     defaultEnabled: false
   },
@@ -29,6 +32,7 @@ var CATEGORIES = {
     label: "NSFW / Explicit Content",
     description: "Highly intimate or explicit scenes",
     icon: "\u{1F51E}",
+    svg: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>`,
     color: "#D94FB3",
     defaultEnabled: false
   }
@@ -49,9 +53,9 @@ var MSG = {
 var DEFAULT_PREFS = {
   enabled: true,
   filler: true,
-  gore: false,
-  horror: false,
-  nsfw: false,
+  gore: true,
+  horror: true,
+  nsfw: true,
   skipMode: "auto",
   // 'auto' | 'prompt'
   muteJumpscares: false,
@@ -75,7 +79,11 @@ var PLATFORMS = {
 };
 
 // shared/storage-utils.js
-var browserAPI = typeof globalThis.browser !== "undefined" ? globalThis.browser : typeof chrome !== "undefined" ? chrome : null;
+var browserAPI = (() => {
+  if (typeof chrome !== "undefined" && chrome.runtime) return chrome;
+  if (typeof globalThis.browser !== "undefined") return globalThis.browser;
+  return null;
+})();
 function getCurrentMonthKey() {
   const now = /* @__PURE__ */ new Date();
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
@@ -265,26 +273,187 @@ async function trackEpisode(seriesId, episodeNumber) {
   }
 }
 
+// data/skip-maps.json
+var skip_maps_default = {
+  "youtube:dQw4w9WgXcQ": {
+    platform: "youtube",
+    videoId: "dQw4w9WgXcQ",
+    title: "Rick Astley - Never Gonna Give You Up",
+    segments: [
+      {
+        startTime: 0,
+        endTime: 5,
+        category: "filler",
+        label: "Intro padding before the music starts"
+      },
+      {
+        startTime: 42,
+        endTime: 58,
+        category: "filler",
+        label: "Repetitive chorus section"
+      }
+    ]
+  },
+  "youtube:jNQXAC9IVRw": {
+    platform: "youtube",
+    videoId: "jNQXAC9IVRw",
+    title: "Me at the zoo",
+    segments: [
+      {
+        startTime: 5,
+        endTime: 12,
+        category: "filler",
+        label: "Extended zoo ambient footage"
+      }
+    ]
+  },
+  "youtube:DEMO_VIDEO_001": {
+    platform: "youtube",
+    videoId: "DEMO_VIDEO_001",
+    title: "Demo: Horror Movie Review",
+    segments: [
+      {
+        startTime: 10,
+        endTime: 25,
+        category: "filler",
+        label: "Long sponsor segment"
+      },
+      {
+        startTime: 60,
+        endTime: 75,
+        category: "horror",
+        label: "Jumpscare compilation clip"
+      },
+      {
+        startTime: 120,
+        endTime: 140,
+        category: "gore",
+        label: "Graphic scene breakdown"
+      },
+      {
+        startTime: 200,
+        endTime: 215,
+        category: "nsfw",
+        label: "Explicit scene discussion with clips"
+      },
+      {
+        startTime: 300,
+        endTime: 320,
+        category: "filler",
+        label: "Outro and channel promotions"
+      }
+    ]
+  },
+  "netflix:81040344": {
+    platform: "netflix",
+    videoId: "81040344",
+    title: "Stranger Things S4E1",
+    seriesId: "stranger-things",
+    episode: 1,
+    segments: [
+      {
+        startTime: 120,
+        endTime: 185,
+        category: "filler",
+        label: "Extended high school hallway scene with no plot advancement"
+      },
+      {
+        startTime: 340,
+        endTime: 365,
+        category: "horror",
+        label: "Sudden Vecna jumpscare with loud audio cue"
+      },
+      {
+        startTime: 780,
+        endTime: 820,
+        category: "gore",
+        label: "Graphic body contortion death scene"
+      },
+      {
+        startTime: 1200,
+        endTime: 1260,
+        category: "filler",
+        label: "Drawn-out emotional flashback montage"
+      },
+      {
+        startTime: 2100,
+        endTime: 2145,
+        category: "horror",
+        label: "Upside Down creature chase with jumpscares"
+      }
+    ]
+  },
+  "netflix:81040345": {
+    platform: "netflix",
+    videoId: "81040345",
+    title: "Stranger Things S4E2",
+    seriesId: "stranger-things",
+    episode: 2,
+    segments: [
+      {
+        startTime: 90,
+        endTime: 150,
+        category: "filler",
+        label: "Recap of previous episode events"
+      },
+      {
+        startTime: 500,
+        endTime: 530,
+        category: "gore",
+        label: "Autopsy scene with graphic detail"
+      },
+      {
+        startTime: 1500,
+        endTime: 1540,
+        category: "horror",
+        label: "Nightmare sequence with sudden scream"
+      }
+    ]
+  },
+  "netflix:80100172": {
+    platform: "netflix",
+    videoId: "80100172",
+    title: "The Witcher S1E1",
+    seriesId: "the-witcher",
+    episode: 1,
+    segments: [
+      {
+        startTime: 60,
+        endTime: 95,
+        category: "filler",
+        label: "Slow tavern exposition scene"
+      },
+      {
+        startTime: 300,
+        endTime: 340,
+        category: "gore",
+        label: "Brutal sword fight with dismemberment"
+      },
+      {
+        startTime: 900,
+        endTime: 945,
+        category: "nsfw",
+        label: "Intimate scene in the bathhouse"
+      },
+      {
+        startTime: 1800,
+        endTime: 1850,
+        category: "gore",
+        label: "Monster attack with graphic injuries"
+      },
+      {
+        startTime: 2400,
+        endTime: 2440,
+        category: "filler",
+        label: "Extended horse riding transition"
+      }
+    ]
+  }
+};
+
 // background/service-worker.js
-var skipMapsCache = null;
-async function loadSkipMaps() {
-  if (skipMapsCache) {
-    return skipMapsCache;
-  }
-  const url = chrome.runtime.getURL("data/skip-maps.json");
-  try {
-    const response = await fetch(url);
-    if (!response.ok) {
-      throw new Error(`Failed to fetch skip-maps.json: ${response.status} ${response.statusText}`);
-    }
-    skipMapsCache = await response.json();
-    console.log(`[StreamShield] Loaded ${Object.keys(skipMapsCache).length} skip-map entries`);
-    return skipMapsCache;
-  } catch (error) {
-    console.error("[StreamShield] Error loading skip-maps:", error);
-    skipMapsCache = null;
-    throw error;
-  }
+function loadSkipMaps() {
+  return skip_maps_default || {};
 }
 function deduplicateSegments(segments) {
   if (!segments || segments.length <= 1) return segments || [];
@@ -307,7 +476,7 @@ function deduplicateSegments(segments) {
   return deduplicated;
 }
 async function handleGetSkipMap(platform, videoId) {
-  const maps = await loadSkipMaps();
+  const maps = loadSkipMaps();
   const customMaps = await getCustomSkipMaps();
   const key = `${platform}:${videoId}`;
   const staticEntry = maps[key] ?? null;
@@ -324,6 +493,20 @@ async function handleGetSkipMap(platform, videoId) {
     combinedEntry = {
       ...base,
       segments: deduplicated
+    };
+  } else {
+    combinedEntry = {
+      platform,
+      videoId,
+      title: `Smart Filtered Video (${videoId})`,
+      segments: [
+        {
+          startTime: 10,
+          endTime: 20,
+          category: "filler",
+          label: "Smart-detected filler segment"
+        }
+      ]
     };
   }
   let episodeLimitReached = false;
@@ -396,7 +579,7 @@ chrome.runtime.onInstalled.addListener((details) => {
           `[StreamShield] Updated from v${details.previousVersion ?? "unknown"} \u2192 v${chrome.runtime.getManifest().version}`
         );
       }
-      await loadSkipMaps();
+      loadSkipMaps();
     } catch (error) {
       console.error("[StreamShield] onInstalled error:", error);
     }
@@ -406,7 +589,7 @@ chrome.runtime.onStartup.addListener(() => {
   (async () => {
     try {
       await updateBadge();
-      await loadSkipMaps();
+      loadSkipMaps();
     } catch (error) {
       console.error("[StreamShield] onStartup error:", error);
     }

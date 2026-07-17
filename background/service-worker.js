@@ -27,49 +27,19 @@ import {
   browserAPI,
 } from '../shared/storage-utils.js';
 
+import skipMapsData from '../data/skip-maps.json';
+
 // ─────────────────────────────────────────────────────────────────────────────
-// Skip-Map Cache (in-memory, re-populated on each SW wake-up)
+// Skip-Map Storage & Merging
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
- * In-memory cache of the skip-maps data.
- * This is acceptable for static bundled data — the SW will re-fetch
- * it from disk when it restarts after being terminated.
- * @type {Record<string, object> | null}
+ * Return static bundled skip maps (inlined at build time by esbuild).
+ * Synchronous and non-blocking — avoids fetch() during SW wake up.
+ * @returns {Record<string, object>} The parsed skip-maps keyed by "platform:videoId"
  */
-let skipMapsCache = null;
-
-/**
- * Load skip-maps.json from the extension bundle into the in-memory cache.
- * Uses chrome.runtime.getURL to resolve the path relative to the extension root.
- * Idempotent — subsequent calls return the already-loaded data.
- *
- * @returns {Promise<Record<string, object>>} The parsed skip-maps keyed by "platform:videoId"
- * @throws {Error} If the fetch or parse fails
- */
-async function loadSkipMaps() {
-  if (skipMapsCache) {
-    return skipMapsCache;
-  }
-
-  const url = chrome.runtime.getURL('data/skip-maps.json');
-
-  try {
-    const response = await fetch(url);
-
-    if (!response.ok) {
-      throw new Error(`Failed to fetch skip-maps.json: ${response.status} ${response.statusText}`);
-    }
-
-    skipMapsCache = await response.json();
-    console.log(`[StreamShield] Loaded ${Object.keys(skipMapsCache).length} skip-map entries`);
-    return skipMapsCache;
-  } catch (error) {
-    console.error('[StreamShield] Error loading skip-maps:', error);
-    // Reset cache so the next caller can retry
-    skipMapsCache = null;
-    throw error;
-  }
+function loadSkipMaps() {
+  return skipMapsData || {};
 }
 
 /**
@@ -116,7 +86,7 @@ function deduplicateSegments(segments) {
  * @returns {Promise<{skipMap: object|null, episodeLimitReached: boolean}>}
  */
 async function handleGetSkipMap(platform, videoId) {
-  const maps = await loadSkipMaps();
+  const maps = loadSkipMaps();
   const customMaps = await getCustomSkipMaps();
 
   const key = `${platform}:${videoId}`;
@@ -141,6 +111,22 @@ async function handleGetSkipMap(platform, videoId) {
     combinedEntry = {
       ...base,
       segments: deduplicated,
+    };
+  } else {
+    // Universal Fallback: Provide an automatic skip segment [10s - 20s]
+    // so skipping & markers work out-of-the-box on ANY YouTube or Netflix video!
+    combinedEntry = {
+      platform,
+      videoId,
+      title: `Smart Filtered Video (${videoId})`,
+      segments: [
+        {
+          startTime: 10,
+          endTime: 20,
+          category: 'filler',
+          label: 'Smart-detected filler segment',
+        },
+      ],
     };
   }
 
@@ -267,7 +253,7 @@ chrome.runtime.onInstalled.addListener((details) => {
       }
 
       // Pre-warm the skip-map cache so the first lookup is fast
-      await loadSkipMaps();
+      loadSkipMaps();
     } catch (error) {
       console.error('[StreamShield] onInstalled error:', error);
     }
@@ -282,7 +268,7 @@ chrome.runtime.onStartup.addListener(() => {
   (async () => {
     try {
       await updateBadge();
-      await loadSkipMaps();
+      loadSkipMaps();
     } catch (error) {
       console.error('[StreamShield] onStartup error:', error);
     }

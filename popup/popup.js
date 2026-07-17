@@ -12,6 +12,7 @@ import {
   getUsage,
   getTimeSaved,
   isPremium,
+  getCustomSkipMaps,
 } from '../shared/storage-utils.js';
 
 /* ──────────────────────────────────────────
@@ -75,16 +76,18 @@ async function renderCustomSegments() {
     }
 
     mapEntry.segments.forEach((seg, index) => {
-      const cat = CATEGORIES[seg.category] || { icon: '⏭️', label: seg.category, color: '#888' };
+      const cat = CATEGORIES[seg.category] || { icon: '⏭️', svg: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/></svg>', label: seg.category, color: '#888' };
       const item = document.createElement('div');
       item.className = 'custom-segment-item';
       item.innerHTML = `
         <div class="custom-seg-info">
-          <span class="custom-seg-cat">${cat.icon} ${cat.label}</span>
+          <span class="custom-seg-cat">${cat.svg || cat.icon} ${cat.label}</span>
           <span class="custom-seg-time">${formatDuration(seg.startTime)} - ${formatDuration(seg.endTime)}</span>
           <span class="custom-seg-label">${seg.label ? seg.label : ''}</span>
         </div>
-        <button class="btn-delete-seg" data-index="${index}" type="button" title="Delete Segment">🗑️</button>
+        <button class="btn-delete-seg" data-index="${index}" type="button" title="Delete Segment">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+        </button>
       `;
 
       const deleteBtn = item.querySelector('.btn-delete-seg');
@@ -125,7 +128,7 @@ function renderCategoryCards() {
     card.style.setProperty('--category-color', cat.color);
 
     card.innerHTML = `
-      <span class="category-icon" aria-hidden="true">${cat.icon}</span>
+      <span class="category-icon" aria-hidden="true">${cat.svg || cat.icon}</span>
       <div class="category-info">
         <div class="category-label">${cat.label}</div>
         <div class="category-desc">${cat.description}</div>
@@ -301,7 +304,7 @@ async function renderInsights() {
       item.className = 'breakdown-item';
       item.innerHTML = `
         <div class="breakdown-item-header">
-          <span class="breakdown-item-label">${cat.icon} ${cat.label}</span>
+          <span class="breakdown-item-label">${cat.svg || cat.icon} ${cat.label}</span>
           <span class="breakdown-item-val">${formatDuration(sec)}</span>
         </div>
         <div class="breakdown-track">
