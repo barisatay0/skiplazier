@@ -5,6 +5,7 @@ var CATEGORIES = {
     label: "Filler & Fluff",
     description: "Boring dialogues, slow pacing, scenes that don't advance the plot",
     icon: "\u{1F4A4}",
+    svg: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 19 22 12 13 5 13 19"/><polygon points="2 19 11 12 2 5 2 19"/></svg>`,
     color: "#8B8FE8",
     defaultEnabled: true
   },
@@ -13,6 +14,7 @@ var CATEGORIES = {
     label: "Gore & Graphic Violence",
     description: "Bloody scenes, body horror, graphic injuries",
     icon: "\u{1FA78}",
+    svg: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg>`,
     color: "#E85D5D",
     defaultEnabled: false
   },
@@ -21,6 +23,7 @@ var CATEGORIES = {
     label: "Horror & Jumpscares",
     description: "Sudden scary audio/visual triggers, screaming, tension peaks",
     icon: "\u{1F47B}",
+    svg: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 10h.01M15 10h.01M12 2a8 8 0 0 0-8 8v11l3-3 3 3 2-2 2 2 3-3 3 3V10a8 8 0 0 0-8-8z"/></svg>`,
     color: "#E8A84C",
     defaultEnabled: false
   },
@@ -29,6 +32,7 @@ var CATEGORIES = {
     label: "NSFW / Explicit Content",
     description: "Highly intimate or explicit scenes",
     icon: "\u{1F51E}",
+    svg: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>`,
     color: "#D94FB3",
     defaultEnabled: false
   }
@@ -44,7 +48,11 @@ var MSG = {
   OPEN_PREMIUM: "OPEN_PREMIUM",
   SAVE_CUSTOM_SEGMENT: "SAVE_CUSTOM_SEGMENT",
   DELETE_CUSTOM_SEGMENT: "DELETE_CUSTOM_SEGMENT",
-  GET_TIME_SAVED: "GET_TIME_SAVED"
+  GET_TIME_SAVED: "GET_TIME_SAVED",
+  ANALYZE_WITH_AI: "ANALYZE_WITH_AI",
+  TEST_AI_KEY: "TEST_AI_KEY",
+  DELETE_AI_MAP: "DELETE_AI_MAP",
+  DELETE_AI_SEGMENT: "DELETE_AI_SEGMENT"
 };
 var DEFAULT_PREFS = {
   enabled: true,
@@ -57,13 +65,25 @@ var DEFAULT_PREFS = {
   muteJumpscares: false,
   theme: "dark"
 };
+var DEFAULT_AI_SETTINGS = {
+  enabled: false,
+  apiKey: "",
+  provider: "gemini",
+  // 'gemini' | 'groq' | 'anthropic' | 'openai' | 'local'
+  model: "gemini-2.5-flash",
+  customEndpoint: "http://localhost:11434/v1",
+  customModel: "llama3.2",
+  autoAnalyze: true
+};
 var STORAGE_KEYS = {
   PREFERENCES: "streamshield_preferences",
   USAGE: "streamshield_usage",
   PREMIUM: "streamshield_premium",
   EPISODES_WATCHED: "streamshield_episodes",
   TIME_SAVED: "streamshield_time_saved",
-  CUSTOM_MAPS: "streamshield_custom_maps"
+  CUSTOM_MAPS: "streamshield_custom_maps",
+  AI_SETTINGS: "streamshield_ai_settings",
+  AI_MAPS: "streamshield_ai_maps"
 };
 var LIMITS = {
   FREE_SKIPS_PER_MONTH: 15,
@@ -75,7 +95,11 @@ var PLATFORMS = {
 };
 
 // shared/storage-utils.js
-var browserAPI = typeof globalThis.browser !== "undefined" ? globalThis.browser : typeof chrome !== "undefined" ? chrome : null;
+var browserAPI = (() => {
+  if (typeof chrome !== "undefined" && chrome.runtime) return chrome;
+  if (typeof globalThis.browser !== "undefined") return globalThis.browser;
+  return null;
+})();
 function getCurrentMonthKey() {
   const now = /* @__PURE__ */ new Date();
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
@@ -264,27 +288,257 @@ async function trackEpisode(seriesId, episodeNumber) {
     return { episodeLimitReached: false, watchedCount: 0 };
   }
 }
-
-// background/service-worker.js
-var skipMapsCache = null;
-async function loadSkipMaps() {
-  if (skipMapsCache) {
-    return skipMapsCache;
-  }
-  const url = chrome.runtime.getURL("data/skip-maps.json");
+async function getAISettings() {
   try {
-    const response = await fetch(url);
-    if (!response.ok) {
-      throw new Error(`Failed to fetch skip-maps.json: ${response.status} ${response.statusText}`);
-    }
-    skipMapsCache = await response.json();
-    console.log(`[StreamShield] Loaded ${Object.keys(skipMapsCache).length} skip-map entries`);
-    return skipMapsCache;
+    if (!browserAPI?.storage?.local) return { ...DEFAULT_AI_SETTINGS };
+    const result = await browserAPI.storage.local.get(STORAGE_KEYS.AI_SETTINGS);
+    return { ...DEFAULT_AI_SETTINGS, ...result[STORAGE_KEYS.AI_SETTINGS] || {} };
   } catch (error) {
-    console.error("[StreamShield] Error loading skip-maps:", error);
-    skipMapsCache = null;
+    console.error("[StreamShield] Error reading AI settings from storage:", error);
+    return { ...DEFAULT_AI_SETTINGS };
+  }
+}
+async function getAIMaps() {
+  try {
+    if (!browserAPI?.storage?.local) return {};
+    const result = await browserAPI.storage.local.get(STORAGE_KEYS.AI_MAPS);
+    return result[STORAGE_KEYS.AI_MAPS] || {};
+  } catch (error) {
+    console.error("[StreamShield] Error fetching AI maps:", error);
+    return {};
+  }
+}
+async function saveAIMap(platform, videoId, mapEntry) {
+  try {
+    const maps = await getAIMaps();
+    const key = `${platform}:${videoId}`;
+    maps[key] = mapEntry;
+    if (browserAPI?.storage?.local) {
+      await browserAPI.storage.local.set({ [STORAGE_KEYS.AI_MAPS]: maps });
+    }
+    return mapEntry;
+  } catch (error) {
+    console.error("[StreamShield] Error saving AI map entry:", error);
     throw error;
   }
+}
+async function deleteAIMap(platform, videoId) {
+  try {
+    const maps = await getAIMaps();
+    const key = `${platform}:${videoId}`;
+    if (maps[key]) {
+      delete maps[key];
+      if (browserAPI?.storage?.local) {
+        await browserAPI.storage.local.set({ [STORAGE_KEYS.AI_MAPS]: maps });
+      }
+    }
+    return true;
+  } catch (error) {
+    console.error("[StreamShield] Error deleting AI map:", error);
+    throw error;
+  }
+}
+async function deleteAISegment(platform, videoId, segmentIndex) {
+  try {
+    const maps = await getAIMaps();
+    const key = `${platform}:${videoId}`;
+    if (maps[key] && Array.isArray(maps[key].segments)) {
+      maps[key].segments.splice(segmentIndex, 1);
+      if (maps[key].segments.length === 0) {
+        delete maps[key];
+      }
+      if (browserAPI?.storage?.local) {
+        await browserAPI.storage.local.set({ [STORAGE_KEYS.AI_MAPS]: maps });
+      }
+    }
+    return maps[key] || { platform, videoId, segments: [] };
+  } catch (error) {
+    console.error("[StreamShield] Error deleting AI segment:", error);
+    throw error;
+  }
+}
+
+// data/skip-maps.json
+var skip_maps_default = {
+  "youtube:dQw4w9WgXcQ": {
+    platform: "youtube",
+    videoId: "dQw4w9WgXcQ",
+    title: "Rick Astley - Never Gonna Give You Up",
+    segments: [
+      {
+        startTime: 0,
+        endTime: 5,
+        category: "filler",
+        label: "Intro padding before the music starts"
+      },
+      {
+        startTime: 42,
+        endTime: 58,
+        category: "filler",
+        label: "Repetitive chorus section"
+      }
+    ]
+  },
+  "youtube:jNQXAC9IVRw": {
+    platform: "youtube",
+    videoId: "jNQXAC9IVRw",
+    title: "Me at the zoo",
+    segments: [
+      {
+        startTime: 5,
+        endTime: 12,
+        category: "filler",
+        label: "Extended zoo ambient footage"
+      }
+    ]
+  },
+  "youtube:DEMO_VIDEO_001": {
+    platform: "youtube",
+    videoId: "DEMO_VIDEO_001",
+    title: "Demo: Horror Movie Review",
+    segments: [
+      {
+        startTime: 10,
+        endTime: 25,
+        category: "filler",
+        label: "Long sponsor segment"
+      },
+      {
+        startTime: 60,
+        endTime: 75,
+        category: "horror",
+        label: "Jumpscare compilation clip"
+      },
+      {
+        startTime: 120,
+        endTime: 140,
+        category: "gore",
+        label: "Graphic scene breakdown"
+      },
+      {
+        startTime: 200,
+        endTime: 215,
+        category: "nsfw",
+        label: "Explicit scene discussion with clips"
+      },
+      {
+        startTime: 300,
+        endTime: 320,
+        category: "filler",
+        label: "Outro and channel promotions"
+      }
+    ]
+  },
+  "netflix:81040344": {
+    platform: "netflix",
+    videoId: "81040344",
+    title: "Stranger Things S4E1",
+    seriesId: "stranger-things",
+    episode: 1,
+    segments: [
+      {
+        startTime: 120,
+        endTime: 185,
+        category: "filler",
+        label: "Extended high school hallway scene with no plot advancement"
+      },
+      {
+        startTime: 340,
+        endTime: 365,
+        category: "horror",
+        label: "Sudden Vecna jumpscare with loud audio cue"
+      },
+      {
+        startTime: 780,
+        endTime: 820,
+        category: "gore",
+        label: "Graphic body contortion death scene"
+      },
+      {
+        startTime: 1200,
+        endTime: 1260,
+        category: "filler",
+        label: "Drawn-out emotional flashback montage"
+      },
+      {
+        startTime: 2100,
+        endTime: 2145,
+        category: "horror",
+        label: "Upside Down creature chase with jumpscares"
+      }
+    ]
+  },
+  "netflix:81040345": {
+    platform: "netflix",
+    videoId: "81040345",
+    title: "Stranger Things S4E2",
+    seriesId: "stranger-things",
+    episode: 2,
+    segments: [
+      {
+        startTime: 90,
+        endTime: 150,
+        category: "filler",
+        label: "Recap of previous episode events"
+      },
+      {
+        startTime: 500,
+        endTime: 530,
+        category: "gore",
+        label: "Autopsy scene with graphic detail"
+      },
+      {
+        startTime: 1500,
+        endTime: 1540,
+        category: "horror",
+        label: "Nightmare sequence with sudden scream"
+      }
+    ]
+  },
+  "netflix:80100172": {
+    platform: "netflix",
+    videoId: "80100172",
+    title: "The Witcher S1E1",
+    seriesId: "the-witcher",
+    episode: 1,
+    segments: [
+      {
+        startTime: 60,
+        endTime: 95,
+        category: "filler",
+        label: "Slow tavern exposition scene"
+      },
+      {
+        startTime: 300,
+        endTime: 340,
+        category: "gore",
+        label: "Brutal sword fight with dismemberment"
+      },
+      {
+        startTime: 900,
+        endTime: 945,
+        category: "nsfw",
+        label: "Intimate scene in the bathhouse"
+      },
+      {
+        startTime: 1800,
+        endTime: 1850,
+        category: "gore",
+        label: "Monster attack with graphic injuries"
+      },
+      {
+        startTime: 2400,
+        endTime: 2440,
+        category: "filler",
+        label: "Extended horse riding transition"
+      }
+    ]
+  }
+};
+
+// background/service-worker.js
+function loadSkipMaps() {
+  return skip_maps_default || {};
 }
 function deduplicateSegments(segments) {
   if (!segments || segments.length <= 1) return segments || [];
@@ -306,18 +560,301 @@ function deduplicateSegments(segments) {
   }
   return deduplicated;
 }
-async function handleGetSkipMap(platform, videoId) {
-  const maps = await loadSkipMaps();
+async function testAIKey(apiKey, provider = "gemini", model = "gemini-2.5-flash", customEndpoint = "http://localhost:11434/v1") {
+  if (!apiKey && provider !== "local") return { success: false, error: "API key is empty" };
+  try {
+    if (provider === "gemini") {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: 'Respond with JSON: {"status": "ok"}' }] }],
+          generationConfig: { responseMimeType: "application/json" }
+        })
+      });
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({}));
+        throw new Error(errJson?.error?.message || `HTTP ${res.status} ${res.statusText}`);
+      }
+      return { success: true };
+    }
+    if (provider === "groq") {
+      const url = "https://api.groq.com/openai/v1/chat/completions";
+      const res = await fetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Authorization": `Bearer ${apiKey}`
+        },
+        body: JSON.stringify({
+          model: model || "llama-3.3-70b-versatile",
+          messages: [{ role: "user", content: 'Respond with JSON: {"status": "ok"}' }],
+          response_format: { type: "json_object" }
+        })
+      });
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({}));
+        throw new Error(errJson?.error?.message || `Groq HTTP ${res.status} ${res.statusText}`);
+      }
+      return { success: true };
+    }
+    if (provider === "anthropic") {
+      const url = "https://api.anthropic.com/v1/messages";
+      const res = await fetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-api-key": apiKey,
+          "anthropic-version": "2023-06-01",
+          "anthropic-dangerous-direct-browser-access": "true"
+        },
+        body: JSON.stringify({
+          model: model || "claude-3-5-haiku-20241022",
+          max_tokens: 100,
+          messages: [{ role: "user", content: 'Respond with JSON: {"status": "ok"}' }]
+        })
+      });
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({}));
+        throw new Error(errJson?.error?.message || `Anthropic HTTP ${res.status} ${res.statusText}`);
+      }
+      return { success: true };
+    }
+    if (provider === "openai" || provider === "local") {
+      const baseUrl = provider === "local" ? customEndpoint.replace(/\/+$/, "") + (customEndpoint.endsWith("/chat/completions") ? "" : "/chat/completions") : "https://api.openai.com/v1/chat/completions";
+      const headers = { "Content-Type": "application/json" };
+      if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
+      const res = await fetch(baseUrl, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          model: model || "gpt-4o-mini",
+          messages: [{ role: "user", content: 'Respond with JSON: {"status": "ok"}' }]
+        })
+      });
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({}));
+        throw new Error(errJson?.error?.message || `HTTP ${res.status} ${res.statusText}`);
+      }
+      return { success: true };
+    }
+    return { success: false, error: `Unsupported provider: ${provider}` };
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+}
+async function analyzeVideoWithAI(platform, videoId, videoTitle = "") {
+  const aiSettings = await getAISettings();
+  if (!aiSettings.apiKey && aiSettings.provider !== "local") {
+    throw new Error("AI API Key is missing. Configure it in Extension Popup -> Settings.");
+  }
+  const systemPrompt = `You are StreamShield AI, a high-precision video content analysis engine.
+Your task is to identify exact timestamp intervals (in seconds) for sensitive or skippable content categories in the provided video.
+
+Target categories to evaluate: [filler, gore, horror, nsfw].
+
+CATEGORY DEFINITIONS:
+- "filler": Show intros, channel intros, outros, sponsor plugs, subscribe reminders, pre-song spoken dialogue/skits, post-song outros/credits, host monologues/presenter introductions between sketches, curtain transitions, or non-narrative padding.
+- "gore": Graphic violence, blood, dismemberment, open wounds, body horror, visual comedy gore.
+- "horror": Sudden loud audio/visual jumpscares, screamers, terrifying creature pop-ups, intense horror climaxes.
+- "nsfw": Nudity, explicit sexual scenes, adult humor, intimate adult encounters.
+
+GENERIC FORMAT GUIDELINES:
+
+1. MUSIC VIDEOS & SONGS:
+- Music videos and comedy songs often contain pre-song spoken intro skits (~0s to ~30s) and post-song credit outros -> mark as "filler".
+- Explicit adult themes or suggestive scenes -> mark as "nsfw" or "gore".
+
+2. FEATURE-LENGTH CINEMA FILMS:
+- Continuous narrative feature films generally do NOT contain YouTube-style sponsor plugs or host monologues in the middle of the story.
+- Identify ONLY Opening Studio Logos & Title Credits (~0s to ~120s) and End Credits (~last 2-5 minutes) as "filler".
+- If a movie has no skippable mid-story content, do NOT invent fake mid-movie filler segments!
+
+3. MULTI-SKETCH SHOWS & TV VARIETY EPISODES:
+- Full-length TV episodes, variety programs, and sketch comedy shows contain MULTIPLE skippable filler intervals across their timeline.
+- Identify opening theme intros, host presenter introductions between sketches, sponsor ads, and closing credit roll.
+
+CRITICAL PRECISION RULES:
+1. REASONABLE ESTIMATION: Analyze the video title and general content format to estimate timestamp intervals for intros, outros, NSFW scenes, and filler dialogue.
+2. DO NOT SKIP CORE NARRATIVE UNLESS REQUESTED: Ensure category labels clearly describe the segment.
+3. VALID TIMESTAMPS:
+   - startTime must be >= 0.
+   - endTime MUST be strictly greater than startTime (at least 3 seconds long).
+   - Segments must not overlap for the same category.
+
+OUTPUT FORMAT:
+Return ONLY valid JSON matching this structure:
+{
+  "segments": [
+    {
+      "startTime": 0,
+      "endTime": 22,
+      "category": "filler",
+      "label": "Opening Intro & Title Credits"
+    },
+    {
+      "startTime": 920,
+      "endTime": 1040,
+      "category": "filler",
+      "label": "Host Presenter Introduction"
+    }
+  ]
+}
+If no matching content: {"segments": []}`;
+  const userPrompt = `Platform: ${platform}
+Video ID: ${videoId}
+Video Title: "${videoTitle || videoId}"
+
+Analyze this video and provide exact skip segments for ALL skippable categories: [filler, gore, horror, nsfw].
+If there is no content to skip, return {"segments": []}.`;
+  let responseText = "";
+  const provider = aiSettings.provider || "gemini";
+  if (provider === "gemini") {
+    const model = aiSettings.model || "gemini-2.5-flash";
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(aiSettings.apiKey)}`;
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: `${systemPrompt}
+
+${userPrompt}` }] }],
+        generationConfig: { responseMimeType: "application/json", maxOutputTokens: 2048 }
+      })
+    });
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => ({}));
+      throw new Error(errJson?.error?.message || `Gemini API HTTP ${res.status}`);
+    }
+    const data = await res.json();
+    responseText = data.candidates?.[0]?.content?.parts?.[0]?.text || "{}";
+  } else if (provider === "groq") {
+    const model = aiSettings.model || "llama-3.3-70b-versatile";
+    const url = "https://api.groq.com/openai/v1/chat/completions";
+    const res = await fetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Authorization": `Bearer ${aiSettings.apiKey}`
+      },
+      body: JSON.stringify({
+        model,
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: userPrompt }
+        ],
+        response_format: { type: "json_object" },
+        max_tokens: 2048
+      })
+    });
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => ({}));
+      throw new Error(errJson?.error?.message || `Groq API HTTP ${res.status}`);
+    }
+    const data = await res.json();
+    responseText = data.choices?.[0]?.message?.content || "{}";
+  } else if (provider === "anthropic") {
+    const model = aiSettings.model || "claude-3-5-haiku-20241022";
+    const url = "https://api.anthropic.com/v1/messages";
+    const res = await fetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-api-key": aiSettings.apiKey,
+        "anthropic-version": "2023-06-01",
+        "anthropic-dangerous-direct-browser-access": "true"
+      },
+      body: JSON.stringify({
+        model,
+        max_tokens: 2048,
+        system: systemPrompt,
+        messages: [{ role: "user", content: userPrompt }]
+      })
+    });
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => ({}));
+      throw new Error(errJson?.error?.message || `Anthropic API HTTP ${res.status}`);
+    }
+    const data = await res.json();
+    responseText = data.content?.[0]?.text || "{}";
+  } else if (provider === "openai" || provider === "local") {
+    const model = provider === "local" ? aiSettings.customModel || "llama3.2" : aiSettings.model || "gpt-4o-mini";
+    const customEndpoint = aiSettings.customEndpoint || "http://localhost:11434/v1";
+    const baseUrl = provider === "local" ? customEndpoint.replace(/\/+$/, "") + (customEndpoint.endsWith("/chat/completions") ? "" : "/chat/completions") : "https://api.openai.com/v1/chat/completions";
+    const headers = { "Content-Type": "application/json" };
+    if (aiSettings.apiKey) headers["Authorization"] = `Bearer ${aiSettings.apiKey}`;
+    const res = await fetch(baseUrl, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        model,
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: userPrompt }
+        ]
+      })
+    });
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => ({}));
+      throw new Error(errJson?.error?.message || `AI API HTTP ${res.status}`);
+    }
+    const data = await res.json();
+    responseText = data.choices?.[0]?.message?.content || "{}";
+  }
+  let parsed = {};
+  try {
+    const cleanedText = responseText.replace(/^```json\s*/i, "").replace(/```$/i, "").trim();
+    parsed = JSON.parse(cleanedText);
+  } catch (e) {
+    console.error("[StreamShield] AI JSON parse error:", responseText);
+    throw new Error("AI returned invalid JSON formatting.");
+  }
+  const rawSegments = Array.isArray(parsed.segments) ? parsed.segments : [];
+  const validSegments = rawSegments.map((s) => ({
+    ...s,
+    startTime: Number(s.startTime),
+    endTime: Number(s.endTime)
+  })).filter(
+    (s) => !isNaN(s.startTime) && !isNaN(s.endTime) && s.startTime >= 0 && s.endTime > s.startTime && CATEGORY_IDS.includes(s.category)
+  );
+  const entry = {
+    platform,
+    videoId,
+    title: videoTitle || `AI Filtered ${videoId}`,
+    source: "ai",
+    segments: validSegments.sort((a, b) => a.startTime - b.startTime)
+  };
+  await saveAIMap(platform, videoId, entry);
+  console.log(`[StreamShield] AI analysis completed for ${platform}:${videoId} via [${provider.toUpperCase()}] \u2014 generated ${validSegments.length} segment(s)`);
+  return entry;
+}
+async function handleGetSkipMap(platform, videoId, videoTitle = "") {
+  const maps = loadSkipMaps();
   const customMaps = await getCustomSkipMaps();
+  const aiMaps = await getAIMaps();
   const key = `${platform}:${videoId}`;
   const staticEntry = maps[key] ?? null;
   const customEntry = customMaps[key] ?? null;
+  let aiEntry = aiMaps[key] ?? null;
+  if (!staticEntry && !customEntry && !aiEntry) {
+    const aiSettings = await getAISettings();
+    if (aiSettings.enabled && aiSettings.apiKey && aiSettings.autoAnalyze) {
+      try {
+        console.log(`[StreamShield] Auto-triggering AI skip map generation for ${key} ("${videoTitle}")`);
+        aiEntry = await analyzeVideoWithAI(platform, videoId, videoTitle);
+      } catch (err) {
+        console.warn(`[StreamShield] Auto AI analysis failed for ${key}:`, err.message);
+      }
+    }
+  }
   let combinedEntry = null;
-  if (staticEntry || customEntry) {
-    const base = staticEntry || customEntry;
+  if (staticEntry || customEntry || aiEntry) {
+    const base = staticEntry || customEntry || aiEntry;
     const staticSegs = staticEntry?.segments || [];
     const customSegs = customEntry?.segments || [];
-    const mergedSegments = [...staticSegs, ...customSegs].sort(
+    const aiSegs = aiEntry?.segments || [];
+    const mergedSegments = [...staticSegs, ...customSegs, ...aiSegs].sort(
       (a, b) => a.startTime - b.startTime
     );
     const deduplicated = deduplicateSegments(mergedSegments);
@@ -325,6 +862,8 @@ async function handleGetSkipMap(platform, videoId) {
       ...base,
       segments: deduplicated
     };
+  } else {
+    combinedEntry = null;
   }
   let episodeLimitReached = false;
   if (combinedEntry?.seriesId && combinedEntry?.episode != null) {
@@ -396,7 +935,7 @@ chrome.runtime.onInstalled.addListener((details) => {
           `[StreamShield] Updated from v${details.previousVersion ?? "unknown"} \u2192 v${chrome.runtime.getManifest().version}`
         );
       }
-      await loadSkipMaps();
+      loadSkipMaps();
     } catch (error) {
       console.error("[StreamShield] onInstalled error:", error);
     }
@@ -406,7 +945,7 @@ chrome.runtime.onStartup.addListener(() => {
   (async () => {
     try {
       await updateBadge();
-      await loadSkipMaps();
+      loadSkipMaps();
     } catch (error) {
       console.error("[StreamShield] onStartup error:", error);
     }
@@ -422,12 +961,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       switch (message.type) {
         // ── Skip-map lookup ──────────────────────────────────────────────
         case MSG.GET_SKIP_MAP: {
-          const { platform, videoId } = message;
+          const { platform, videoId, title } = message;
           if (!platform || !videoId) {
             sendResponse({ error: 'GET_SKIP_MAP requires "platform" and "videoId"' });
             return;
           }
-          const result = await handleGetSkipMap(platform, videoId);
+          const result = await handleGetSkipMap(platform, videoId, title);
           sendResponse(result);
           break;
         }
@@ -510,6 +1049,46 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         case MSG.GET_TIME_SAVED: {
           const stats = await getTimeSaved();
           sendResponse(stats);
+          break;
+        }
+        // ── Test AI API Key ──────────────────────────────────────────────
+        case MSG.TEST_AI_KEY: {
+          const { apiKey, provider, model, customEndpoint } = message;
+          const res = await testAIKey(apiKey, provider, model, customEndpoint);
+          sendResponse(res);
+          break;
+        }
+        // ── Analyze Video with AI ────────────────────────────────────────
+        case MSG.ANALYZE_WITH_AI: {
+          const { platform, videoId, title } = message;
+          if (!platform || !videoId) {
+            sendResponse({ error: "ANALYZE_WITH_AI requires platform and videoId" });
+            return;
+          }
+          const aiMap = await analyzeVideoWithAI(platform, videoId, title);
+          sendResponse({ success: true, skipMap: aiMap });
+          break;
+        }
+        // ── Delete Entire AI Map ─────────────────────────────────────────
+        case MSG.DELETE_AI_MAP: {
+          const { platform, videoId } = message;
+          if (!platform || !videoId) {
+            sendResponse({ error: "DELETE_AI_MAP requires platform and videoId" });
+            return;
+          }
+          await deleteAIMap(platform, videoId);
+          sendResponse({ success: true });
+          break;
+        }
+        // ── Delete Single AI Segment ─────────────────────────────────────
+        case MSG.DELETE_AI_SEGMENT: {
+          const { platform, videoId, segmentIndex } = message;
+          if (!platform || !videoId || typeof segmentIndex !== "number") {
+            sendResponse({ error: "DELETE_AI_SEGMENT requires platform, videoId, and segmentIndex" });
+            return;
+          }
+          const updatedMap = await deleteAISegment(platform, videoId, segmentIndex);
+          sendResponse({ success: true, skipMap: updatedMap });
           break;
         }
         // ── Unknown message type ─────────────────────────────────────────

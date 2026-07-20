@@ -27,6 +27,11 @@
  * @property {boolean} gore - Skip gore category
  * @property {boolean} horror - Skip horror category
  * @property {boolean} nsfw - Skip nsfw category
+ * @property {'auto'|'prompt'} skipMode - Skip behavior mode
+ * @property {boolean} muteJumpscares - Mute audio during horror/gore segments
+ * @property {string} theme - UI color theme identifier
+ */
+
 /**
  * Schema version marker
  */

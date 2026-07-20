@@ -23,53 +23,28 @@ import {
   getCustomSkipMaps,
   saveCustomSegment,
   deleteCustomSegment,
+  getAISettings,
+  getAIMaps,
+  saveAIMap,
+  deleteAIMap,
+  deleteAISegment,
   DEFAULT_PREFS,
   browserAPI,
 } from '../shared/storage-utils.js';
 
+import skipMapsData from '../data/skip-maps.json';
+
 // ─────────────────────────────────────────────────────────────────────────────
-// Skip-Map Cache (in-memory, re-populated on each SW wake-up)
+// Skip-Map Storage & Merging
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
- * In-memory cache of the skip-maps data.
- * This is acceptable for static bundled data — the SW will re-fetch
- * it from disk when it restarts after being terminated.
- * @type {Record<string, object> | null}
+ * Return static bundled skip maps (inlined at build time by esbuild).
+ * Synchronous and non-blocking — avoids fetch() during SW wake up.
+ * @returns {Record<string, object>} The parsed skip-maps keyed by "platform:videoId"
  */
-let skipMapsCache = null;
-
-/**
- * Load skip-maps.json from the extension bundle into the in-memory cache.
- * Uses chrome.runtime.getURL to resolve the path relative to the extension root.
- * Idempotent — subsequent calls return the already-loaded data.
- *
- * @returns {Promise<Record<string, object>>} The parsed skip-maps keyed by "platform:videoId"
- * @throws {Error} If the fetch or parse fails
- */
-async function loadSkipMaps() {
-  if (skipMapsCache) {
-    return skipMapsCache;
-  }
-
-  const url = chrome.runtime.getURL('data/skip-maps.json');
-
-  try {
-    const response = await fetch(url);
-
-    if (!response.ok) {
-      throw new Error(`Failed to fetch skip-maps.json: ${response.status} ${response.statusText}`);
-    }
-
-    skipMapsCache = await response.json();
-    console.log(`[StreamShield] Loaded ${Object.keys(skipMapsCache).length} skip-map entries`);
-    return skipMapsCache;
-  } catch (error) {
-    console.error('[StreamShield] Error loading skip-maps:', error);
-    // Reset cache so the next caller can retry
-    skipMapsCache = null;
-    throw error;
-  }
+function loadSkipMaps() {
+  return skipMapsData || {};
 }
 
 /**
@@ -104,34 +79,383 @@ function deduplicateSegments(segments) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// AI Analysis Engine (Gemini / OpenAI API REST Client)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Validate an API key / endpoint connection against the specified provider.
+ * @param {string} apiKey
+ * @param {string} provider - 'gemini' | 'groq' | 'anthropic' | 'openai' | 'local'
+ * @param {string} model
+ * @param {string} [customEndpoint]
+ * @returns {Promise<{success: boolean, error?: string}>}
+ */
+async function testAIKey(apiKey, provider = 'gemini', model = 'gemini-2.5-flash', customEndpoint = 'http://localhost:11434/v1') {
+  if (!apiKey && provider !== 'local') return { success: false, error: 'API key is empty' };
+
+  try {
+    if (provider === 'gemini') {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: 'Respond with JSON: {"status": "ok"}' }] }],
+          generationConfig: { responseMimeType: 'application/json' },
+        }),
+      });
+
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({}));
+        throw new Error(errJson?.error?.message || `HTTP ${res.status} ${res.statusText}`);
+      }
+      return { success: true };
+    }
+
+    if (provider === 'groq') {
+      const url = 'https://api.groq.com/openai/v1/chat/completions';
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          model: model || 'llama-3.3-70b-versatile',
+          messages: [{ role: 'user', content: 'Respond with JSON: {"status": "ok"}' }],
+          response_format: { type: 'json_object' },
+        }),
+      });
+
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({}));
+        throw new Error(errJson?.error?.message || `Groq HTTP ${res.status} ${res.statusText}`);
+      }
+      return { success: true };
+    }
+
+    if (provider === 'anthropic') {
+      const url = 'https://api.anthropic.com/v1/messages';
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': apiKey,
+          'anthropic-version': '2023-06-01',
+          'anthropic-dangerous-direct-browser-access': 'true',
+        },
+        body: JSON.stringify({
+          model: model || 'claude-3-5-haiku-20241022',
+          max_tokens: 100,
+          messages: [{ role: 'user', content: 'Respond with JSON: {"status": "ok"}' }],
+        }),
+      });
+
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({}));
+        throw new Error(errJson?.error?.message || `Anthropic HTTP ${res.status} ${res.statusText}`);
+      }
+      return { success: true };
+    }
+
+    if (provider === 'openai' || provider === 'local') {
+      const baseUrl = provider === 'local'
+        ? (customEndpoint.replace(/\/+$/, '') + (customEndpoint.endsWith('/chat/completions') ? '' : '/chat/completions'))
+        : 'https://api.openai.com/v1/chat/completions';
+
+      const headers = { 'Content-Type': 'application/json' };
+      if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
+
+      const res = await fetch(baseUrl, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          model: model || 'gpt-4o-mini',
+          messages: [{ role: 'user', content: 'Respond with JSON: {"status": "ok"}' }],
+        }),
+      });
+
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({}));
+        throw new Error(errJson?.error?.message || `HTTP ${res.status} ${res.statusText}`);
+      }
+      return { success: true };
+    }
+
+    return { success: false, error: `Unsupported provider: ${provider}` };
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+}
+
+/**
+ * Generate skip map segments for a video using AI.
+ * @param {string} platform
+ * @param {string} videoId
+ * @param {string} [videoTitle]
+ * @returns {Promise<Object>} Generated SkipMapEntry
+ */
+async function analyzeVideoWithAI(platform, videoId, videoTitle = '') {
+  const aiSettings = await getAISettings();
+  if (!aiSettings.apiKey && aiSettings.provider !== 'local') {
+    throw new Error('AI API Key is missing. Configure it in Extension Popup -> Settings.');
+  }
+
+  const systemPrompt = `You are StreamShield AI, a high-precision video content analysis engine.
+Your task is to identify exact timestamp intervals (in seconds) for sensitive or skippable content categories in the provided video.
+
+Target categories to evaluate: [filler, gore, horror, nsfw].
+
+CATEGORY DEFINITIONS:
+- "filler": Show intros, channel intros, outros, sponsor plugs, subscribe reminders, pre-song spoken dialogue/skits, post-song outros/credits, host monologues/presenter introductions between sketches, curtain transitions, or non-narrative padding.
+- "gore": Graphic violence, blood, dismemberment, open wounds, body horror, visual comedy gore.
+- "horror": Sudden loud audio/visual jumpscares, screamers, terrifying creature pop-ups, intense horror climaxes.
+- "nsfw": Nudity, explicit sexual scenes, adult humor, intimate adult encounters.
+
+GENERIC FORMAT GUIDELINES:
+
+1. MUSIC VIDEOS & SONGS:
+- Music videos and comedy songs often contain pre-song spoken intro skits (~0s to ~30s) and post-song credit outros -> mark as "filler".
+- Explicit adult themes or suggestive scenes -> mark as "nsfw" or "gore".
+
+2. FEATURE-LENGTH CINEMA FILMS:
+- Continuous narrative feature films generally do NOT contain YouTube-style sponsor plugs or host monologues in the middle of the story.
+- Identify ONLY Opening Studio Logos & Title Credits (~0s to ~120s) and End Credits (~last 2-5 minutes) as "filler".
+- If a movie has no skippable mid-story content, do NOT invent fake mid-movie filler segments!
+
+3. MULTI-SKETCH SHOWS & TV VARIETY EPISODES:
+- Full-length TV episodes, variety programs, and sketch comedy shows contain MULTIPLE skippable filler intervals across their timeline.
+- Identify opening theme intros, host presenter introductions between sketches, sponsor ads, and closing credit roll.
+
+CRITICAL PRECISION RULES:
+1. REASONABLE ESTIMATION: Analyze the video title and general content format to estimate timestamp intervals for intros, outros, NSFW scenes, and filler dialogue.
+2. DO NOT SKIP CORE NARRATIVE UNLESS REQUESTED: Ensure category labels clearly describe the segment.
+3. VALID TIMESTAMPS:
+   - startTime must be >= 0.
+   - endTime MUST be strictly greater than startTime (at least 3 seconds long).
+   - Segments must not overlap for the same category.
+
+OUTPUT FORMAT:
+Return ONLY valid JSON matching this structure:
+{
+  "segments": [
+    {
+      "startTime": 0,
+      "endTime": 22,
+      "category": "filler",
+      "label": "Opening Intro & Title Credits"
+    },
+    {
+      "startTime": 920,
+      "endTime": 1040,
+      "category": "filler",
+      "label": "Host Presenter Introduction"
+    }
+  ]
+}
+If no matching content: {"segments": []}`;
+
+  const userPrompt = `Platform: ${platform}
+Video ID: ${videoId}
+Video Title: "${videoTitle || videoId}"
+
+Analyze this video and provide exact skip segments for ALL skippable categories: [filler, gore, horror, nsfw].
+If there is no content to skip, return {"segments": []}.`;
+
+  let responseText = '';
+  const provider = aiSettings.provider || 'gemini';
+
+  if (provider === 'gemini') {
+    const model = aiSettings.model || 'gemini-2.5-flash';
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(aiSettings.apiKey)}`;
+    
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: `${systemPrompt}\n\n${userPrompt}` }] }],
+        generationConfig: { responseMimeType: 'application/json', maxOutputTokens: 2048 },
+      }),
+    });
+
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => ({}));
+      throw new Error(errJson?.error?.message || `Gemini API HTTP ${res.status}`);
+    }
+
+    const data = await res.json();
+    responseText = data.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
+  } else if (provider === 'groq') {
+    const model = aiSettings.model || 'llama-3.3-70b-versatile';
+    const url = 'https://api.groq.com/openai/v1/chat/completions';
+
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${aiSettings.apiKey}`,
+      },
+      body: JSON.stringify({
+        model,
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userPrompt },
+        ],
+        response_format: { type: 'json_object' },
+        max_tokens: 2048,
+      }),
+    });
+
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => ({}));
+      throw new Error(errJson?.error?.message || `Groq API HTTP ${res.status}`);
+    }
+
+    const data = await res.json();
+    responseText = data.choices?.[0]?.message?.content || '{}';
+  } else if (provider === 'anthropic') {
+    const model = aiSettings.model || 'claude-3-5-haiku-20241022';
+    const url = 'https://api.anthropic.com/v1/messages';
+
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': aiSettings.apiKey,
+        'anthropic-version': '2023-06-01',
+        'anthropic-dangerous-direct-browser-access': 'true',
+      },
+      body: JSON.stringify({
+        model,
+        max_tokens: 2048,
+        system: systemPrompt,
+        messages: [{ role: 'user', content: userPrompt }],
+      }),
+    });
+
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => ({}));
+      throw new Error(errJson?.error?.message || `Anthropic API HTTP ${res.status}`);
+    }
+
+    const data = await res.json();
+    responseText = data.content?.[0]?.text || '{}';
+  } else if (provider === 'openai' || provider === 'local') {
+    const model = provider === 'local' ? (aiSettings.customModel || 'llama3.2') : (aiSettings.model || 'gpt-4o-mini');
+    const customEndpoint = aiSettings.customEndpoint || 'http://localhost:11434/v1';
+    const baseUrl = provider === 'local'
+      ? (customEndpoint.replace(/\/+$/, '') + (customEndpoint.endsWith('/chat/completions') ? '' : '/chat/completions'))
+      : 'https://api.openai.com/v1/chat/completions';
+
+    const headers = { 'Content-Type': 'application/json' };
+    if (aiSettings.apiKey) headers['Authorization'] = `Bearer ${aiSettings.apiKey}`;
+
+    const res = await fetch(baseUrl, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        model,
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userPrompt },
+        ],
+      }),
+    });
+
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => ({}));
+      throw new Error(errJson?.error?.message || `AI API HTTP ${res.status}`);
+    }
+
+    const data = await res.json();
+    responseText = data.choices?.[0]?.message?.content || '{}';
+  }
+
+  let parsed = {};
+  try {
+    // Strip markdown codeblocks if AI wrapped response in ```json ... ```
+    const cleanedText = responseText.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
+    parsed = JSON.parse(cleanedText);
+  } catch (e) {
+    console.error('[StreamShield] AI JSON parse error:', responseText);
+    throw new Error('AI returned invalid JSON formatting.');
+  }
+
+  const rawSegments = Array.isArray(parsed.segments) ? parsed.segments : [];
+  const validSegments = rawSegments
+    .map((s) => ({
+      ...s,
+      startTime: Number(s.startTime),
+      endTime: Number(s.endTime),
+    }))
+    .filter(
+      (s) =>
+        !isNaN(s.startTime) &&
+        !isNaN(s.endTime) &&
+        s.startTime >= 0 &&
+        s.endTime > s.startTime &&
+        CATEGORY_IDS.includes(s.category)
+    );
+
+  const entry = {
+    platform,
+    videoId,
+    title: videoTitle || `AI Filtered ${videoId}`,
+    source: 'ai',
+    segments: validSegments.sort((a, b) => a.startTime - b.startTime),
+  };
+
+  await saveAIMap(platform, videoId, entry);
+  console.log(`[StreamShield] AI analysis completed for ${platform}:${videoId} via [${provider.toUpperCase()}] — generated ${validSegments.length} segment(s)`);
+
+  return entry;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Message Handlers
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
  * Look up a skip map for a given platform + videoId and optionally enforce
- * episode limits for series content. Merges static bundled maps with custom user maps.
+ * episode limits for series content. Merges static bundled maps, custom user maps, and AI maps.
  *
  * @param {string} platform — e.g. "youtube", "netflix"
  * @param {string} videoId  — platform-specific video identifier
  * @returns {Promise<{skipMap: object|null, episodeLimitReached: boolean}>}
  */
-async function handleGetSkipMap(platform, videoId) {
-  const maps = await loadSkipMaps();
+async function handleGetSkipMap(platform, videoId, videoTitle = '') {
+  const maps = loadSkipMaps();
   const customMaps = await getCustomSkipMaps();
+  const aiMaps = await getAIMaps();
 
   const key = `${platform}:${videoId}`;
   const staticEntry = maps[key] ?? null;
   const customEntry = customMaps[key] ?? null;
+  let aiEntry = aiMaps[key] ?? null;
 
-  // Combine static and custom segments
+  // If no map exists yet, and AI skipping + autoAnalyze is enabled with an API key, trigger AI analysis
+  if (!staticEntry && !customEntry && !aiEntry) {
+    const aiSettings = await getAISettings();
+    if (aiSettings.enabled && aiSettings.apiKey && aiSettings.autoAnalyze) {
+      try {
+        console.log(`[StreamShield] Auto-triggering AI skip map generation for ${key} ("${videoTitle}")`);
+        aiEntry = await analyzeVideoWithAI(platform, videoId, videoTitle);
+      } catch (err) {
+        console.warn(`[StreamShield] Auto AI analysis failed for ${key}:`, err.message);
+      }
+    }
+  }
+
+  // Combine static, custom, and AI segments
   let combinedEntry = null;
 
-  if (staticEntry || customEntry) {
-    const base = staticEntry || customEntry;
+  if (staticEntry || customEntry || aiEntry) {
+    const base = staticEntry || customEntry || aiEntry;
     const staticSegs = staticEntry?.segments || [];
     const customSegs = customEntry?.segments || [];
+    const aiSegs = aiEntry?.segments || [];
 
-    const mergedSegments = [...staticSegs, ...customSegs].sort(
+    const mergedSegments = [...staticSegs, ...customSegs, ...aiSegs].sort(
       (a, b) => a.startTime - b.startTime
     );
 
@@ -142,6 +466,8 @@ async function handleGetSkipMap(platform, videoId) {
       ...base,
       segments: deduplicated,
     };
+  } else {
+    combinedEntry = null;
   }
 
   let episodeLimitReached = false;
@@ -267,7 +593,7 @@ chrome.runtime.onInstalled.addListener((details) => {
       }
 
       // Pre-warm the skip-map cache so the first lookup is fast
-      await loadSkipMaps();
+      loadSkipMaps();
     } catch (error) {
       console.error('[StreamShield] onInstalled error:', error);
     }
@@ -282,7 +608,7 @@ chrome.runtime.onStartup.addListener(() => {
   (async () => {
     try {
       await updateBadge();
-      await loadSkipMaps();
+      loadSkipMaps();
     } catch (error) {
       console.error('[StreamShield] onStartup error:', error);
     }
@@ -307,14 +633,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       switch (message.type) {
         // ── Skip-map lookup ──────────────────────────────────────────────
         case MSG.GET_SKIP_MAP: {
-          const { platform, videoId } = message;
+          const { platform, videoId, title } = message;
 
           if (!platform || !videoId) {
             sendResponse({ error: 'GET_SKIP_MAP requires "platform" and "videoId"' });
             return;
           }
 
-          const result = await handleGetSkipMap(platform, videoId);
+          const result = await handleGetSkipMap(platform, videoId, title);
           sendResponse(result);
           break;
         }
@@ -422,6 +748,50 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         case MSG.GET_TIME_SAVED: {
           const stats = await getTimeSaved();
           sendResponse(stats);
+          break;
+        }
+
+        // ── Test AI API Key ──────────────────────────────────────────────
+        case MSG.TEST_AI_KEY: {
+          const { apiKey, provider, model, customEndpoint } = message;
+          const res = await testAIKey(apiKey, provider, model, customEndpoint);
+          sendResponse(res);
+          break;
+        }
+
+        // ── Analyze Video with AI ────────────────────────────────────────
+        case MSG.ANALYZE_WITH_AI: {
+          const { platform, videoId, title } = message;
+          if (!platform || !videoId) {
+            sendResponse({ error: 'ANALYZE_WITH_AI requires platform and videoId' });
+            return;
+          }
+          const aiMap = await analyzeVideoWithAI(platform, videoId, title);
+          sendResponse({ success: true, skipMap: aiMap });
+          break;
+        }
+
+        // ── Delete Entire AI Map ─────────────────────────────────────────
+        case MSG.DELETE_AI_MAP: {
+          const { platform, videoId } = message;
+          if (!platform || !videoId) {
+            sendResponse({ error: 'DELETE_AI_MAP requires platform and videoId' });
+            return;
+          }
+          await deleteAIMap(platform, videoId);
+          sendResponse({ success: true });
+          break;
+        }
+
+        // ── Delete Single AI Segment ─────────────────────────────────────
+        case MSG.DELETE_AI_SEGMENT: {
+          const { platform, videoId, segmentIndex } = message;
+          if (!platform || !videoId || typeof segmentIndex !== 'number') {
+            sendResponse({ error: 'DELETE_AI_SEGMENT requires platform, videoId, and segmentIndex' });
+            return;
+          }
+          const updatedMap = await deleteAISegment(platform, videoId, segmentIndex);
+          sendResponse({ success: true, skipMap: updatedMap });
           break;
         }
 

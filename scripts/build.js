@@ -69,12 +69,12 @@ async function buildTarget(target) {
     logLevel: 'info',
   });
 
-  // 3. Bundle popup script as ES module
+  // 3. Bundle popup script as IIFE (not ESM — it's loaded by popup.html directly)
   await esbuild.build({
     entryPoints: [path.join(projectRoot, 'popup', 'popup.js')],
     outfile: path.join(outDir, 'popup', 'popup.js'),
     bundle: true,
-    format: 'esm',
+    format: 'iife',
     target: 'es2020',
     sourcemap: false,
     logLevel: 'info',
@@ -84,6 +84,15 @@ async function buildTarget(target) {
   copyRecursiveSync(path.join(projectRoot, 'popup', 'popup.html'), path.join(outDir, 'popup', 'popup.html'));
   copyRecursiveSync(path.join(projectRoot, 'popup', 'popup.css'), path.join(outDir, 'popup', 'popup.css'));
   copyRecursiveSync(path.join(projectRoot, 'data'), path.join(outDir, 'data'));
+
+  // 4.5. Patch popup.html to remove type="module" since popup.js is now bundled as IIFE
+  const popupHtmlPath = path.join(outDir, 'popup', 'popup.html');
+  let popupHtml = fs.readFileSync(popupHtmlPath, 'utf-8');
+  popupHtml = popupHtml.replace(
+    '<script type="module" src="popup.js"></script>',
+    '<script src="popup.js"></script>'
+  );
+  fs.writeFileSync(popupHtmlPath, popupHtml, 'utf-8');
 
   const iconsDir = path.join(projectRoot, 'icons');
   if (fs.existsSync(iconsDir)) {

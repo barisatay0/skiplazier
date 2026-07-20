@@ -29,24 +29,28 @@
       id: 'filler',
       label: 'Filler & Fluff',
       icon: '💤',
+      svg: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 19 22 12 13 5 13 19"/><polygon points="2 19 11 12 2 5 2 19"/></svg>`,
       color: '#8B8FE8',
     },
     gore: {
       id: 'gore',
       label: 'Gore & Graphic Violence',
       icon: '🩸',
+      svg: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg>`,
       color: '#E85D5D',
     },
     horror: {
       id: 'horror',
       label: 'Horror & Jumpscares',
       icon: '👻',
+      svg: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 10h.01M15 10h.01M12 2a8 8 0 0 0-8 8v11l3-3 3 3 2-2 2 2 3-3 3 3V10a8 8 0 0 0-8-8z"/></svg>`,
       color: '#E8A84C',
     },
     nsfw: {
       id: 'nsfw',
       label: 'NSFW / Explicit Content',
       icon: '🔞',
+      svg: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>`,
       color: '#D94FB3',
     },
   };
@@ -71,6 +75,8 @@
     EPISODES_WATCHED: 'streamshield_episodes',
     TIME_SAVED: 'streamshield_time_saved',
     CUSTOM_MAPS: 'streamshield_custom_maps',
+    AI_MAPS: 'streamshield_ai_maps',
+    AI_SETTINGS: 'streamshield_ai_settings',
   };
 
   const LIMITS = {
@@ -338,20 +344,38 @@
    * @param {Object} [data] — optional payload
    * @returns {Promise<any>}
    */
-  function sendMsg(type, data = {}) {
-    return new Promise((resolve, reject) => {
+  /**
+   * Send a message to the service worker with automatic retry & exponential backoff.
+   * Handles cold-starts when the MV3 Service Worker is waking up from idle state.
+   * @param {string} type — MSG constant
+   * @param {Object} [data] — optional payload
+   * @param {number} [retries=3] — max attempt count
+   * @param {number} [delayMs=200] — initial retry delay
+   * @returns {Promise<any>}
+   */
+  async function sendMsg(type, data = {}, retries = 3, delayMs = 200) {
+    for (let i = 0; i <= retries; i++) {
       try {
-        chrome.runtime.sendMessage({ type, ...data }, (response) => {
-          if (chrome.runtime.lastError) {
-            reject(new Error(chrome.runtime.lastError.message));
-          } else {
-            resolve(response);
-          }
+        if (!chrome.runtime?.id) {
+          throw new Error('Extension context invalidated (extension reloaded)');
+        }
+        const response = await new Promise((resolve, reject) => {
+          chrome.runtime.sendMessage({ type, ...data }, (res) => {
+            if (chrome.runtime.lastError) {
+              reject(new Error(chrome.runtime.lastError.message));
+            } else {
+              resolve(res);
+            }
+          });
         });
+        return response;
       } catch (err) {
-        reject(err);
+        if (i === retries || err.message?.includes('context invalidated')) {
+          throw err;
+        }
+        await new Promise((r) => setTimeout(r, Math.round(delayMs * Math.pow(1.5, i))));
       }
-    });
+    }
   }
 
   // =========================================================================
@@ -360,17 +384,27 @@
 
   /**
    * Load initial preferences and usage state from chrome.storage.local.
+   * Uses direct local storage first to guarantee non-blocking offline readiness.
    */
   async function loadPreferencesAndUsage() {
     try {
       const result = await chrome.storage.local.get([
         STORAGE_KEYS.PREFERENCES,
         STORAGE_KEYS.PREMIUM,
+        STORAGE_KEYS.USAGE,
       ]);
       prefs = { ...DEFAULT_PREFS, ...(result[STORAGE_KEYS.PREFERENCES] || {}) };
       isPremium = result[STORAGE_KEYS.PREMIUM] === true;
+
+      const rawUsage = result[STORAGE_KEYS.USAGE] || { skipCount: 0 };
+      usageState = {
+        limitReached: !isPremium && (rawUsage.skipCount || 0) >= LIMITS.FREE_SKIPS_PER_MONTH,
+        skipCount: rawUsage.skipCount || 0,
+        maxSkips: LIMITS.FREE_SKIPS_PER_MONTH,
+        isPremium,
+      };
     } catch (err) {
-      console.warn('[StreamShield] Failed to load preferences:', err);
+      console.warn('[StreamShield] Failed to load preferences from storage:', err);
     }
 
     try {
@@ -379,7 +413,7 @@
         usageState = limitInfo;
       }
     } catch (err) {
-      console.warn('[StreamShield] Failed to check usage:', err);
+      console.warn('[StreamShield] SW check usage offline (using cached storage state):', err.message);
     }
   }
 
@@ -403,6 +437,10 @@
         usageState.limitReached = !isPremium && usage.skipCount >= LIMITS.FREE_SKIPS_PER_MONTH;
       }
     }
+
+    if (changes[STORAGE_KEYS.AI_MAPS] || changes[STORAGE_KEYS.CUSTOM_MAPS]) {
+      fetchSkipMap();
+    }
   });
 
   chrome.runtime.onMessage.addListener((message) => {
@@ -416,19 +454,36 @@
   // § 6 — SKIP MAP FETCHING
   // =========================================================================
 
+  /** Timer handle for scheduled skip-map retry on transient SW network errors */
+  let fetchSkipMapRetryTimer = null;
+  /** Counter for fetchSkipMap retry attempts to prevent infinite loops */
+  let fetchSkipMapRetryCount = 0;
+
   async function fetchSkipMap() {
     if (!currentVideoId) {
       segments = [];
+      fetchSkipMapRetryCount = 0;
       return;
     }
 
+    if (fetchSkipMapRetryTimer) {
+      clearTimeout(fetchSkipMapRetryTimer);
+      fetchSkipMapRetryTimer = null;
+    }
+
     try {
-      console.log(`[StreamShield] Fetching skip map for ${platform}:${currentVideoId}`);
+      const videoTitle = (document.querySelector('h1.ytd-watch-metadata')?.textContent || document.title || '')
+        .replace(/\s*-\s*YouTube$/i, '')
+        .trim();
+
+      console.log(`[StreamShield] Fetching skip map for ${platform}:${currentVideoId} ("${videoTitle}")`);
       const response = await sendMsg(MSG.GET_SKIP_MAP, {
         platform,
         videoId: currentVideoId,
+        title: videoTitle,
       });
 
+      fetchSkipMapRetryCount = 0; // Reset retry counter on success
       const skipMap = response?.skipMap || (response?.segments ? response : null);
       if (skipMap && skipMap.segments && Array.isArray(skipMap.segments)) {
         segments = skipMap.segments.slice().sort((a, b) => a.startTime - b.startTime);
@@ -443,8 +498,22 @@
         showLimitOverlay("You've used all free episodes for this series.");
       }
     } catch (err) {
-      console.warn('[StreamShield] Failed to fetch skip map:', err);
       segments = [];
+      fetchSkipMapRetryCount++;
+
+      if (fetchSkipMapRetryCount <= 3) {
+        console.warn(`[StreamShield] Failed to fetch skip map (attempt ${fetchSkipMapRetryCount}/3):`, err.message);
+        fetchSkipMapRetryTimer = setTimeout(() => {
+          if (currentVideoId) {
+            fetchSkipMap();
+          }
+        }, 1500);
+      } else {
+        console.error(
+          '[StreamShield] Service worker is unreachable. If using Vivaldi/Brave/Chrome, ' +
+          'ensure you loaded the extension from "dist/chrome/" (NOT the project root folder) in chrome://extensions.'
+        );
+      }
     }
 
     undoneSegments.clear();
@@ -490,7 +559,7 @@
   function checkAndSkip() {
     if (!activeVideo || activeVideo.paused) return;
 
-    if (activeVideo.seeking || (Date.now() - lastProgrammaticSeekTime < 1000)) return;
+    if (activeVideo.seeking || (Date.now() - lastProgrammaticSeekTime < 150)) return;
 
     const ct = activeVideo.currentTime;
 
@@ -511,7 +580,6 @@
         }
 
         if (recentlySkipped.has(i)) continue;
-        if (Math.abs(ct - lastSkipTime) < SKIP_TOLERANCE) continue;
 
         if (!isPremium && usageState.limitReached) {
           if (!dismissedLimitSegments.has(i)) {
@@ -556,7 +624,6 @@
   }
 
   function performSkip(segIndex, seg) {
-    const skipDuration = Math.round(seg.endTime - seg.startTime);
     const startTime = seg.startTime;
 
     console.log(`[StreamShield] Skipping segment [${seg.startTime}s - ${seg.endTime}s] (${seg.category}: ${seg.label || 'Filtered content'})`);
@@ -575,8 +642,25 @@
       isTempMuted = false;
     }
 
-    // Seek to end of segment
-    activeVideo.currentTime = seg.endTime;
+    // Check if seg.endTime lands inside or within 0.5s of ANOTHER enabled segment (Segment Chaining)
+    let targetTime = seg.endTime;
+    for (let j = 0; j < segments.length; j++) {
+      if (j === segIndex || recentlySkipped.has(j)) continue;
+      const nextSeg = segments[j];
+      if (!prefs[nextSeg.category]) continue;
+      if (undoneSegments.has(j) || revisitedSegments.has(j)) continue;
+
+      if (targetTime >= nextSeg.startTime - 0.5 && targetTime < nextSeg.endTime) {
+        console.log(`[StreamShield] Chaining skip into close segment [${nextSeg.startTime}s - ${nextSeg.endTime}s] (${nextSeg.category})`);
+        recentlySkipped.add(j);
+        targetTime = nextSeg.endTime;
+      }
+    }
+
+    const skipDuration = Math.round(targetTime - startTime);
+
+    // Seek to end of (chained) segment
+    activeVideo.currentTime = targetTime;
 
     // Show toast notification
     showToast(seg, segIndex, skipDuration, startTime);
@@ -594,26 +678,25 @@
 
 
   // =========================================================================
-  // § 8 — TOAST OVERLAY (Shadow DOM Custom Element)
+  // § 8 — TOAST OVERLAY (Shadow DOM via plain div)
   // =========================================================================
 
   /**
-   * Define the <streamshield-toast> custom element.
-   * Uses Shadow DOM to encapsulate styles and prevent interference
-   * with Netflix/YouTube's own UI.
+   * Create a plain <div> with an attached Shadow DOM root.
+   *
+   * We intentionally avoid customElements.define() because Chrome content
+   * scripts run in an ISOLATED WORLD whose custom-element registry is
+   * separate from the page's registry.  Elements registered there are not
+   * recognised by the page renderer, so shadow DOM content never renders.
+   * Plain divs with manually-attached shadow roots work identically on
+   * every browser.
+   *
+   * @returns {HTMLDivElement} — a div with `.shadowRoot` already attached
    */
-  if (!customElements.get('streamshield-toast')) {
-    class StreamShieldToast extends HTMLElement {
-      constructor() {
-        super();
-        this.attachShadow({ mode: 'open' });
-      }
-
-      connectedCallback() {
-        // Styles and markup are injected per-show via showToast()
-      }
-    }
-    customElements.define('streamshield-toast', StreamShieldToast);
+  function createShadowContainer() {
+    const el = document.createElement('div');
+    el.attachShadow({ mode: 'open' });
+    return el;
   }
 
   /** Reference to the current toast element (only one at a time) */
@@ -635,7 +718,7 @@
     const cat = CATEGORIES[seg.category] || { icon: '⏭️', label: seg.category, color: '#888' };
     const themeColors = getThemeColors();
 
-    const toast = document.createElement('streamshield-toast');
+    const toast = createShadowContainer();
     toast.style.pointerEvents = 'none';
 
     toast.shadowRoot.innerHTML = `
@@ -645,7 +728,7 @@
           bottom: 80px;
           right: 20px;
           z-index: 2147483647;
-          font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+          font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji', 'Segoe UI Symbol', 'Noto Color Emoji', 'Twemoji', 'Android Emoji', 'EmojiSymbols';
           pointer-events: none;
         }
 
@@ -771,7 +854,7 @@
       </style>
 
       <div class="ss-toast" role="status" aria-live="polite">
-        <div class="ss-icon">${cat.icon}</div>
+        <div class="ss-icon">${cat.svg || cat.icon}</div>
         <div class="ss-body">
           <div class="ss-title">Skipped ${duration}s of ${escapeHTML(cat.label)}</div>
           <div class="ss-desc" title="${escapeHTML(seg.label || '')}">${escapeHTML(seg.label || 'Content filtered')}</div>
@@ -848,15 +931,7 @@
   // § 8.5 — PROMPT TO SKIP OVERLAY (Shadow DOM Custom Element)
   // =========================================================================
 
-  if (!customElements.get('streamshield-prompt')) {
-    class StreamShieldPrompt extends HTMLElement {
-      constructor() {
-        super();
-        this.attachShadow({ mode: 'open' });
-      }
-    }
-    customElements.define('streamshield-prompt', StreamShieldPrompt);
-  }
+  // streamshield-prompt: uses createShadowContainer() — see § 8
 
   let currentPrompt = null;
   let activePromptIndex = null;
@@ -872,7 +947,7 @@
     const titlePrefix = isPreviouslyHandled ? 'Revisited' : 'Upcoming';
     const themeColors = getThemeColors();
 
-    const promptEl = document.createElement('streamshield-prompt');
+    const promptEl = createShadowContainer();
     promptEl.style.pointerEvents = 'none';
 
     promptEl.shadowRoot.innerHTML = `
@@ -882,7 +957,7 @@
           bottom: 90px;
           right: 20px;
           z-index: 2147483647;
-          font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+          font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji', 'Segoe UI Symbol', 'Noto Color Emoji', 'Twemoji', 'Android Emoji', 'EmojiSymbols';
           pointer-events: none;
         }
 
@@ -954,7 +1029,7 @@
       </style>
 
       <div class="ss-prompt-card">
-        <div class="ss-prompt-icon">${cat.icon}</div>
+        <div class="ss-prompt-icon">${cat.svg || cat.icon}</div>
         <div class="ss-prompt-info">
           <span class="ss-prompt-title">${titlePrefix} ${escapeHTML(cat.label)} (${duration}s)</span>
           <span class="ss-prompt-sub">${escapeHTML(seg.label || 'Filter segment detected')}</span>
@@ -1033,15 +1108,7 @@
   /**
    * Define the <streamshield-limit> custom element for the paywall overlay.
    */
-  if (!customElements.get('streamshield-limit')) {
-    class StreamShieldLimit extends HTMLElement {
-      constructor() {
-        super();
-        this.attachShadow({ mode: 'open' });
-      }
-    }
-    customElements.define('streamshield-limit', StreamShieldLimit);
-  }
+  // streamshield-limit: uses createShadowContainer() — see § 8
 
   /**
    * Show the "limit reached" overlay centered on the video player.
@@ -1061,7 +1128,7 @@
     const titleText = reasonText || `You've used all ${LIMITS.FREE_SKIPS_PER_MONTH} free skips this month`;
     const themeColors = getThemeColors();
 
-    const overlay = document.createElement('streamshield-limit');
+    const overlay = createShadowContainer();
     overlay.style.pointerEvents = 'none';
 
     overlay.shadowRoot.innerHTML = `
@@ -1070,7 +1137,7 @@
           position: absolute;
           inset: 0;
           z-index: 2147483647;
-          font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+          font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji', 'Segoe UI Symbol', 'Noto Color Emoji', 'Twemoji', 'Android Emoji', 'EmojiSymbols';
         }
 
         .ss-limit-backdrop {
@@ -1177,7 +1244,9 @@
 
       <div class="ss-limit-backdrop">
         <div class="ss-limit-card">
-          <div class="ss-limit-icon">🛡️</div>
+          <div class="ss-limit-icon">
+            <svg viewBox="0 0 24 24" width="48" height="48" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color: ${themeColors.accent};"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          </div>
           <h2 class="ss-limit-title">${escapeHTML(titleText)}</h2>
           <p class="ss-limit-subtitle">
             Upgrade to StreamShield Premium for unlimited skips, all categories,
@@ -1426,15 +1495,7 @@
   // § 11.5 — VISUAL TIMELINE MARKERS OVERLAY
   // =========================================================================
 
-  if (!customElements.get('streamshield-markers')) {
-    class StreamShieldMarkers extends HTMLElement {
-      constructor() {
-        super();
-        this.attachShadow({ mode: 'open' });
-      }
-    }
-    customElements.define('streamshield-markers', StreamShieldMarkers);
-  }
+  // streamshield-markers: uses createShadowContainer() — see § 8
 
   let timelineMarkersEl = null;
 
@@ -1483,7 +1544,7 @@
 
     if (!timelineMarkersEl || !timelineMarkersEl.isConnected) {
       removeTimelineMarkers();
-      timelineMarkersEl = document.createElement('streamshield-markers');
+      timelineMarkersEl = createShadowContainer();
 
       const pos = getComputedStyle(scrubber).position;
       if (pos === 'static') {
@@ -1536,6 +1597,7 @@
     `;
 
     segments.forEach((seg, index) => {
+      if (!prefs[seg.category]) return;
       const cat = CATEGORIES[seg.category] || { icon: '⏭️', label: seg.category, color: '#8C6CFF' };
       const startPct = Math.max(0, Math.min(100, (seg.startTime / duration) * 100));
       const endPct = Math.max(0, Math.min(100, (seg.endTime / duration) * 100));
@@ -1772,6 +1834,55 @@
       await fetchSkipMap();
     }
   }
+
+  // =========================================================================
+  // § 15 — CLEANUP ON EXTENSION CONTEXT INVALIDATION
+  // =========================================================================
+
+  /**
+   * Tear down all StreamShield state. Called when the extension is
+   * reloaded/updated (context invalidated) or the page unloads.
+   */
+  function cleanup() {
+    stopSkipEngine();
+    dismissToast();
+    dismissPromptOverlay();
+    dismissLimitOverlay();
+    removeTimelineMarkers();
+
+    if (activeVideo) {
+      detachVideoListeners();
+      activeVideo = null;
+    }
+
+    if (domObserver) {
+      domObserver.disconnect();
+      domObserver = null;
+    }
+
+    clearNetflixNavigationListener();
+
+    // Restore muted state if we had temp-muted
+    if (isTempMuted && activeVideo) {
+      activeVideo.muted = originalMuteState;
+      isTempMuted = false;
+    }
+
+    console.log('[StreamShield] Cleanup complete');
+  }
+
+  // Detect extension context invalidation (extension reload/update)
+  // and clean up orphaned listeners / rAF loops.
+  const contextCheckInterval = setInterval(() => {
+    if (!chrome.runtime?.id) {
+      clearInterval(contextCheckInterval);
+      cleanup();
+      console.warn('[StreamShield] Extension context invalidated — cleaned up');
+    }
+  }, 5000);
+
+  // Also clean up on page unload
+  window.addEventListener('pagehide', cleanup);
 
   // Kick it off
   init();

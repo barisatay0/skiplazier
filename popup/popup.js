@@ -5,13 +5,17 @@
  * syncs state with chrome.storage.local, and listens for live changes.
  */
 
-import { CATEGORIES, CATEGORY_IDS, LIMITS, MSG } from '../shared/constants.js';
+import { CATEGORIES, CATEGORY_IDS, LIMITS, MSG, STORAGE_KEYS } from '../shared/constants.js';
 import {
   getPreferences,
   setPreferences,
   getUsage,
   getTimeSaved,
   isPremium,
+  getCustomSkipMaps,
+  getAISettings,
+  setAISettings,
+  getAIMaps,
 } from '../shared/storage-utils.js';
 
 /* ──────────────────────────────────────────
@@ -27,6 +31,48 @@ const $premiumSection    = document.getElementById('premium-section');
 const $premiumCta        = document.getElementById('premium-cta');
 const $footerVersion     = document.getElementById('footer-version');
 const $themeSelector     = document.getElementById('theme-selector');
+
+// Custom & Maps DOM References
+const $customSegmentsList= document.getElementById('custom-segments-list');
+const $globalMapsList    = document.getElementById('global-maps-list');
+
+// AI Settings DOM References
+const $toggleAiEnabled   = document.getElementById('toggle-ai-enabled');
+const $toggleAiAuto      = document.getElementById('toggle-ai-auto');
+const $aiProvider        = document.getElementById('ai-provider');
+const $aiModel           = document.getElementById('ai-model');
+const $wrapAiModel       = document.getElementById('wrap-ai-model');
+const $aiCustomEndpoint  = document.getElementById('ai-custom-endpoint');
+const $wrapCustomEndpoint= document.getElementById('wrap-custom-endpoint');
+const $aiCustomModel     = document.getElementById('ai-custom-model');
+const $wrapCustomModel   = document.getElementById('wrap-custom-model');
+const $aiApiKey          = document.getElementById('ai-api-key');
+const $btnToggleKey      = document.getElementById('btn-toggle-key');
+const $btnTestAiKey      = document.getElementById('btn-test-ai-key');
+const $btnSaveAiSettings = document.getElementById('btn-save-ai-settings');
+const $aiSettingsStatus  = document.getElementById('ai-settings-status');
+const $btnManualAiScan   = document.getElementById('btn-manual-ai-scan');
+
+const PROVIDER_MODELS = {
+  gemini: [
+    { value: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (Recommended)' },
+    { value: 'gemini-1.5-flash', label: 'Gemini 1.5 Flash' },
+    { value: 'gemini-1.5-pro', label: 'Gemini 1.5 Pro' },
+  ],
+  groq: [
+    { value: 'llama-3.3-70b-versatile', label: 'Llama 3.3 70B (Ultra Fast)' },
+    { value: 'llama-3.1-8b-instant', label: 'Llama 3.1 8B Instant' },
+    { value: 'mixtral-8x7b-32768', label: 'Mixtral 8x7b' },
+  ],
+  anthropic: [
+    { value: 'claude-3-5-haiku-20241022', label: 'Claude 3.5 Haiku (Fast)' },
+    { value: 'claude-3-5-sonnet-20241022', label: 'Claude 3.5 Sonnet' },
+  ],
+  openai: [
+    { value: 'gpt-4o-mini', label: 'GPT-4o Mini (Fast)' },
+    { value: 'gpt-4o', label: 'GPT-4o' },
+  ],
+};
 
 // Context & Tab elements
 const $contextDot        = document.getElementById('context-dot');
@@ -50,7 +96,6 @@ const $customEnd         = document.getElementById('custom-end');
 const $customCategory    = document.getElementById('custom-category');
 const $customLabel       = document.getElementById('custom-label');
 const $customStatus      = document.getElementById('custom-status');
-const $customSegmentsList= document.getElementById('custom-segments-list');
 
 /** Active tab streaming state */
 let activeStream = { platform: null, videoId: null, title: '' };
@@ -60,52 +105,177 @@ async function renderCustomSegments() {
   $customSegmentsList.innerHTML = '';
 
   if (!activeStream.platform || !activeStream.videoId) {
-    $customSegmentsList.innerHTML = '<p class="empty-hint">Open a Netflix/YouTube video page to manage custom rules.</p>';
+    $customSegmentsList.innerHTML = '<p class="empty-hint">Open a Netflix/YouTube video page to view active rules.</p>';
+    await renderGlobalMaps();
     return;
   }
 
   try {
-    const customMaps = await getCustomSkipMaps();
-    const key = `${activeStream.platform}:${activeStream.videoId}`;
-    const mapEntry = customMaps[key];
+    // Fetch all 3 map types + user preferences for active video
+    const [customMaps, aiMaps, skipMapRes, userPrefs] = await Promise.all([
+      getCustomSkipMaps(),
+      getAIMaps(),
+      chrome.runtime.sendMessage({
+        type: MSG.GET_SKIP_MAP,
+        platform: activeStream.platform,
+        videoId: activeStream.videoId,
+      }).catch(() => null),
+      getPreferences(),
+    ]);
 
-    if (!mapEntry || !Array.isArray(mapEntry.segments) || mapEntry.segments.length === 0) {
-      $customSegmentsList.innerHTML = '<p class="empty-hint">No custom segments added for this video yet.</p>';
+    const key = `${activeStream.platform}:${activeStream.videoId}`;
+    const customEntry = customMaps[key];
+    const aiEntry = aiMaps[key];
+    const combinedMap = skipMapRes?.skipMap;
+
+    const segments = combinedMap?.segments || [];
+
+    if (segments.length === 0) {
+      $customSegmentsList.innerHTML = '<p class="empty-hint">No active skip rules found for this video.</p>';
+      await renderGlobalMaps();
       return;
     }
 
-    mapEntry.segments.forEach((seg, index) => {
-      const cat = CATEGORIES[seg.category] || { icon: '⏭️', label: seg.category, color: '#888' };
+    segments.forEach((seg, index) => {
+      const cat = CATEGORIES[seg.category] || { icon: '⏭️', svg: '', label: seg.category, color: '#888' };
+      const isCustom = customEntry?.segments?.some(cs => cs.startTime === seg.startTime && cs.endTime === seg.endTime);
+      const isAI = !isCustom && aiEntry?.segments?.some(as => as.startTime === seg.startTime && as.endTime === seg.endTime);
+      const isBundled = !isCustom && !isAI;
+
+      const isCategoryActive = userPrefs.enabled && userPrefs[seg.category] !== false;
+
+      const badgeText = isCustom ? 'Custom' : (isAI ? '✨ AI' : 'Bundled');
+      const badgeClass = isCustom ? 'badge-custom' : (isAI ? 'badge-ai' : 'badge-bundled');
+
+      const filterBadge = isCategoryActive
+        ? '<span class="badge-source badge-active" title="Category active in Filters">Active</span>'
+        : '<span class="badge-source badge-off" title="Category disabled in Filters tab">Filter Off</span>';
+
+      const item = document.createElement('div');
+      item.className = `custom-segment-item${isCategoryActive ? '' : ' seg-disabled'}`;
+      item.innerHTML = `
+        <div class="custom-seg-info">
+          <span class="custom-seg-cat">${cat.svg || cat.icon} ${cat.label}</span>
+          <span class="custom-seg-time">${formatDuration(seg.startTime)} - ${formatDuration(seg.endTime)}</span>
+          <div style="display:flex; gap:4px; align-items:center; margin-top:2px;">
+            <span class="badge-source ${badgeClass}">${badgeText}</span>
+            ${filterBadge}
+          </div>
+          <span class="custom-seg-label">${seg.label ? seg.label : ''}</span>
+        </div>
+        ${!isBundled ? `
+          <button class="btn-delete-seg" type="button" title="Delete Segment">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+          </button>
+        ` : ''}
+      `;
+
+      if (!isBundled) {
+        const deleteBtn = item.querySelector('.btn-delete-seg');
+        deleteBtn.addEventListener('click', async () => {
+          try {
+            if (isCustom) {
+              const customIndex = customEntry.segments.findIndex(cs => cs.startTime === seg.startTime && cs.endTime === seg.endTime);
+              if (customIndex !== -1) {
+                await chrome.runtime.sendMessage({
+                  type: MSG.DELETE_CUSTOM_SEGMENT,
+                  platform: activeStream.platform,
+                  videoId: activeStream.videoId,
+                  segmentIndex: customIndex,
+                });
+              }
+            } else if (isAI) {
+              const aiIndex = aiEntry.segments.findIndex(as => as.startTime === seg.startTime && as.endTime === seg.endTime);
+              if (aiIndex !== -1) {
+                await chrome.runtime.sendMessage({
+                  type: MSG.DELETE_AI_SEGMENT,
+                  platform: activeStream.platform,
+                  videoId: activeStream.videoId,
+                  segmentIndex: aiIndex,
+                });
+              }
+            }
+            await renderCustomSegments();
+          } catch (err) {
+            console.error('[StreamShield] Error deleting segment:', err);
+          }
+        });
+      }
+
+      $customSegmentsList.appendChild(item);
+    });
+
+    await renderGlobalMaps();
+  } catch (err) {
+    console.error('[StreamShield] Error rendering active segments:', err);
+  }
+}
+
+async function renderGlobalMaps() {
+  if (!$globalMapsList) return;
+  $globalMapsList.innerHTML = '';
+
+  try {
+    const [customMaps, aiMaps] = await Promise.all([
+      getCustomSkipMaps(),
+      getAIMaps(),
+    ]);
+
+    const allKeys = Array.from(new Set([...Object.keys(customMaps), ...Object.keys(aiMaps)]));
+
+    if (allKeys.length === 0) {
+      $globalMapsList.innerHTML = '<p class="empty-hint">No saved AI or custom maps stored.</p>';
+      return;
+    }
+
+    allKeys.forEach((key) => {
+      const [platform, videoId] = key.split(':');
+      const customEntry = customMaps[key];
+      const aiEntry = aiMaps[key];
+
+      const segCount = (customEntry?.segments?.length || 0) + (aiEntry?.segments?.length || 0);
+      const title = customEntry?.title || aiEntry?.title || `${platform.toUpperCase()}:${videoId}`;
+
       const item = document.createElement('div');
       item.className = 'custom-segment-item';
       item.innerHTML = `
         <div class="custom-seg-info">
-          <span class="custom-seg-cat">${cat.icon} ${cat.label}</span>
-          <span class="custom-seg-time">${formatDuration(seg.startTime)} - ${formatDuration(seg.endTime)}</span>
-          <span class="custom-seg-label">${seg.label ? seg.label : ''}</span>
+          <span class="custom-seg-cat" style="font-weight:600; color:var(--text-primary);">${title}</span>
+          <span class="custom-seg-time">${segCount} segment(s)</span>
+          ${aiEntry ? '<span class="badge-source badge-ai">✨ AI</span>' : ''}
+          ${customEntry ? '<span class="badge-source badge-custom">Custom</span>' : ''}
         </div>
-        <button class="btn-delete-seg" data-index="${index}" type="button" title="Delete Segment">🗑️</button>
+        <button class="btn-delete-seg" type="button" title="Delete Map">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+        </button>
       `;
 
       const deleteBtn = item.querySelector('.btn-delete-seg');
       deleteBtn.addEventListener('click', async () => {
         try {
-          await chrome.runtime.sendMessage({
-            type: MSG.DELETE_CUSTOM_SEGMENT,
-            platform: activeStream.platform,
-            videoId: activeStream.videoId,
-            segmentIndex: index,
-          });
+          if (customEntry) {
+            // Delete all custom segments by setting empty segments
+            const storage = await getCustomSkipMaps();
+            delete storage[key];
+            await chrome.storage.local.set({ streamshield_custom_maps: storage });
+          }
+          if (aiEntry) {
+            await chrome.runtime.sendMessage({
+              type: MSG.DELETE_AI_MAP,
+              platform,
+              videoId,
+            });
+          }
           await renderCustomSegments();
         } catch (err) {
-          console.error('[StreamShield] Error deleting custom segment:', err);
+          console.error('[StreamShield] Error deleting saved map:', err);
         }
       });
 
-      $customSegmentsList.appendChild(item);
+      $globalMapsList.appendChild(item);
     });
   } catch (err) {
-    console.error('[StreamShield] Error rendering custom segments:', err);
+    console.error('[StreamShield] Error rendering global maps:', err);
   }
 }
 
@@ -125,7 +295,7 @@ function renderCategoryCards() {
     card.style.setProperty('--category-color', cat.color);
 
     card.innerHTML = `
-      <span class="category-icon" aria-hidden="true">${cat.icon}</span>
+      <span class="category-icon" aria-hidden="true">${cat.svg || cat.icon}</span>
       <div class="category-info">
         <div class="category-label">${cat.label}</div>
         <div class="category-desc">${cat.description}</div>
@@ -301,7 +471,7 @@ async function renderInsights() {
       item.className = 'breakdown-item';
       item.innerHTML = `
         <div class="breakdown-item-header">
-          <span class="breakdown-item-label">${cat.icon} ${cat.label}</span>
+          <span class="breakdown-item-label">${cat.svg || cat.icon} ${cat.label}</span>
           <span class="breakdown-item-val">${formatDuration(sec)}</span>
         </div>
         <div class="breakdown-track">
@@ -471,13 +641,13 @@ function handlePremiumClick() {
 function handleStorageChange(changes, areaName) {
   if (areaName !== 'local') return;
 
-  if (changes.streamshield_preferences) {
-    const newPrefs = changes.streamshield_preferences.newValue;
+  if (changes[STORAGE_KEYS.PREFERENCES]) {
+    const newPrefs = changes[STORAGE_KEYS.PREFERENCES].newValue;
     if (newPrefs) applyPreferences(newPrefs);
   }
 
-  if (changes.streamshield_usage) {
-    const newUsage = changes.streamshield_usage.newValue;
+  if (changes[STORAGE_KEYS.USAGE]) {
+    const newUsage = changes[STORAGE_KEYS.USAGE].newValue;
     if (newUsage) {
       isPremium().then((premium) => {
         updateUsageMeter(newUsage.skipCount, premium);
@@ -485,11 +655,11 @@ function handleStorageChange(changes, areaName) {
     }
   }
 
-  if (changes.streamshield_time_saved) {
+  if (changes[STORAGE_KEYS.TIME_SAVED]) {
     renderInsights();
   }
 
-  if (changes.streamshield_premium) {
+  if (changes[STORAGE_KEYS.PREMIUM]) {
     refreshAll();
   }
 }
@@ -536,6 +706,166 @@ async function handleThemeChange() {
   }
 }
 
+/* ──────────────────────────────────────────
+   AI Settings Helpers & Handlers
+   ────────────────────────────────────────── */
+
+function updateModelOptions(provider, selectedModel) {
+  if (!$aiModel) return;
+
+  const isLocal = provider === 'local';
+  if ($wrapAiModel) $wrapAiModel.style.display = isLocal ? 'none' : '';
+  if ($wrapCustomEndpoint) $wrapCustomEndpoint.style.display = isLocal ? '' : 'none';
+  if ($wrapCustomModel) $wrapCustomModel.style.display = isLocal ? '' : 'none';
+
+  if (!isLocal && PROVIDER_MODELS[provider]) {
+    $aiModel.innerHTML = '';
+    for (const item of PROVIDER_MODELS[provider]) {
+      const opt = document.createElement('option');
+      opt.value = item.value;
+      opt.textContent = item.label;
+      $aiModel.appendChild(opt);
+    }
+    if (selectedModel) {
+      $aiModel.value = selectedModel;
+    }
+  }
+}
+
+async function loadAISettingsUI() {
+  if (!$toggleAiEnabled) return;
+  try {
+    const ai = await getAISettings();
+    $toggleAiEnabled.checked = !!ai.enabled;
+    $toggleAiAuto.checked = !!ai.autoAnalyze;
+    $aiProvider.value = ai.provider || 'gemini';
+    $aiApiKey.value = ai.apiKey || '';
+    if ($aiCustomEndpoint) $aiCustomEndpoint.value = ai.customEndpoint || 'http://localhost:11434/v1';
+    if ($aiCustomModel) $aiCustomModel.value = ai.customModel || 'llama3.2';
+
+    updateModelOptions(ai.provider || 'gemini', ai.model || 'gemini-2.5-flash');
+  } catch (err) {
+    console.error('[StreamShield] Failed to load AI settings into UI:', err);
+  }
+}
+
+function handleProviderChange() {
+  const provider = $aiProvider.value;
+  updateModelOptions(provider);
+}
+
+async function handleSaveAISettings() {
+  $aiSettingsStatus.className = 'custom-status';
+  $aiSettingsStatus.textContent = '';
+
+  try {
+    const provider = $aiProvider.value;
+    const settings = {
+      enabled: $toggleAiEnabled.checked,
+      autoAnalyze: $toggleAiAuto.checked,
+      provider,
+      model: provider === 'local' ? ($aiCustomModel?.value?.trim() || 'llama3.2') : $aiModel.value,
+      customEndpoint: $aiCustomEndpoint?.value?.trim() || 'http://localhost:11434/v1',
+      customModel: $aiCustomModel?.value?.trim() || 'llama3.2',
+      apiKey: $aiApiKey.value.trim(),
+    };
+
+    await setAISettings(settings);
+    $aiSettingsStatus.className = 'custom-status success';
+    $aiSettingsStatus.textContent = '✅ AI Settings saved successfully!';
+  } catch (err) {
+    $aiSettingsStatus.className = 'custom-status error';
+    $aiSettingsStatus.textContent = `❌ Failed to save AI settings: ${err.message}`;
+  }
+}
+
+async function handleTestAIKey() {
+  $aiSettingsStatus.className = 'custom-status';
+  $aiSettingsStatus.textContent = 'Testing connection...';
+
+  const key = $aiApiKey.value.trim();
+  const provider = $aiProvider.value;
+  const model = provider === 'local' ? ($aiCustomModel?.value?.trim() || 'llama3.2') : $aiModel.value;
+  const customEndpoint = $aiCustomEndpoint?.value?.trim() || 'http://localhost:11434/v1';
+
+  if (!key && provider !== 'local') {
+    $aiSettingsStatus.className = 'custom-status error';
+    $aiSettingsStatus.textContent = '❌ Please enter an API key first.';
+    return;
+  }
+
+  try {
+    const res = await chrome.runtime.sendMessage({
+      type: MSG.TEST_AI_KEY,
+      apiKey: key,
+      provider,
+      model,
+      customEndpoint,
+    });
+
+    if (res?.success) {
+      $aiSettingsStatus.className = 'custom-status success';
+      $aiSettingsStatus.textContent = `✅ Connected to ${provider.toUpperCase()} (${model})!`;
+    } else {
+      throw new Error(res?.error || 'Validation failed');
+    }
+  } catch (err) {
+    $aiSettingsStatus.className = 'custom-status error';
+    $aiSettingsStatus.textContent = `❌ Connection test failed: ${err.message}`;
+  }
+}
+
+function handleToggleKeyVisibility() {
+  if (!$aiApiKey) return;
+  const isPassword = $aiApiKey.type === 'password';
+  $aiApiKey.type = isPassword ? 'text' : 'password';
+  $btnToggleKey.textContent = isPassword ? '🙈' : '👁';
+}
+
+async function handleManualAIScan() {
+  $aiSettingsStatus.className = 'custom-status';
+  $aiSettingsStatus.textContent = '';
+
+  if (!activeStream.platform || !activeStream.videoId) {
+    $aiSettingsStatus.className = 'custom-status error';
+    $aiSettingsStatus.textContent = '❌ Please open a Netflix or YouTube video first.';
+    return;
+  }
+
+  $aiSettingsStatus.className = 'custom-status';
+  $aiSettingsStatus.textContent = '✨ AI analyzing video timestamps...';
+
+  try {
+    // Clear old AI map first to force fresh re-analysis
+    await chrome.runtime.sendMessage({
+      type: MSG.DELETE_AI_MAP,
+      platform: activeStream.platform,
+      videoId: activeStream.videoId,
+    }).catch(() => null);
+
+    const response = await chrome.runtime.sendMessage({
+      type: MSG.ANALYZE_WITH_AI,
+      platform: activeStream.platform,
+      videoId: activeStream.videoId,
+      title: activeStream.title,
+    });
+
+    if (response?.skipMap?.segments) {
+      $aiSettingsStatus.className = 'custom-status success';
+      $aiSettingsStatus.textContent = `✅ AI analysis generated ${response.skipMap.segments.length} segment(s)!`;
+      await renderCustomSegments();
+    } else if (response?.error) {
+      throw new Error(response.error);
+    } else {
+      $aiSettingsStatus.className = 'custom-status error';
+      $aiSettingsStatus.textContent = '❌ AI completed but returned no skip segments.';
+    }
+  } catch (err) {
+    $aiSettingsStatus.className = 'custom-status error';
+    $aiSettingsStatus.textContent = `❌ AI Analysis failed: ${err.message}`;
+  }
+}
+
 function bindEvents() {
   // Tabs
   document.querySelector('.nav-tabs').addEventListener('click', handleTabClick);
@@ -569,6 +899,23 @@ function bindEvents() {
   // Premium CTA
   $premiumCta.addEventListener('click', handlePremiumClick);
 
+  // AI Settings
+  if ($aiProvider) {
+    $aiProvider.addEventListener('change', handleProviderChange);
+  }
+  if ($btnSaveAiSettings) {
+    $btnSaveAiSettings.addEventListener('click', handleSaveAISettings);
+  }
+  if ($btnTestAiKey) {
+    $btnTestAiKey.addEventListener('click', handleTestAIKey);
+  }
+  if ($btnToggleKey) {
+    $btnToggleKey.addEventListener('click', handleToggleKeyVisibility);
+  }
+  if ($btnManualAiScan) {
+    $btnManualAiScan.addEventListener('click', handleManualAIScan);
+  }
+
   // Storage listener
   chrome.storage.onChanged.addListener(handleStorageChange);
 }
@@ -579,6 +926,7 @@ async function init() {
   bindEvents();
   await detectActiveTabContext();
   await refreshAll();
+  await loadAISettingsUI();
   await renderCustomSegments();
 }
 

@@ -3,12 +3,22 @@
  * Typed wrappers around storage API (browser / chrome) for preferences, usage tracking, and custom skip maps.
  */
 
-import { STORAGE_KEYS as KEYS, LIMITS, DEFAULT_PREFS } from './constants.js';
+import { STORAGE_KEYS as KEYS, LIMITS, DEFAULT_PREFS, DEFAULT_AI_SETTINGS } from './constants.js';
 
-/** Cross-browser API safeguard initializer */
-const browserAPI = typeof globalThis.browser !== 'undefined'
-  ? globalThis.browser
-  : (typeof chrome !== 'undefined' ? chrome : null);
+/**
+ * Cross-browser API safeguard initializer.
+ *
+ * Vivaldi and Brave expose a `globalThis.browser` object, but it is
+ * NOT a complete, Promise-based WebExtension polyfill like Firefox's.
+ * We must prefer `chrome` whenever it has `chrome.runtime` (all
+ * Chromium-based browsers including Vivaldi/Brave), and only fall
+ * back to `browser` for true Gecko/Firefox environments.
+ */
+const browserAPI = (() => {
+  if (typeof chrome !== 'undefined' && chrome.runtime) return chrome;
+  if (typeof globalThis.browser !== 'undefined') return globalThis.browser;
+  return null;
+})();
 
 /**
  * Get the current month key in "YYYY-MM" format.
@@ -286,5 +296,128 @@ export async function trackEpisode(seriesId, episodeNumber) {
   }
 }
 
+/**
+ * Get AI settings from storage.
+ * @returns {Promise<{enabled: boolean, apiKey: string, provider: string, model: string, autoAnalyze: boolean}>}
+ */
+export async function getAISettings() {
+  try {
+    if (!browserAPI?.storage?.local) return { ...DEFAULT_AI_SETTINGS };
+    const result = await browserAPI.storage.local.get(KEYS.AI_SETTINGS);
+    return { ...DEFAULT_AI_SETTINGS, ...(result[KEYS.AI_SETTINGS] || {}) };
+  } catch (error) {
+    console.error('[StreamShield] Error reading AI settings from storage:', error);
+    return { ...DEFAULT_AI_SETTINGS };
+  }
+}
+
+/**
+ * Save AI settings to storage.
+ * @param {Object} aiSettings — Partial AI settings to merge
+ * @returns {Promise<Object>} Merged AI settings
+ */
+export async function setAISettings(aiSettings) {
+  try {
+    const current = await getAISettings();
+    const merged = { ...current, ...aiSettings };
+    if (browserAPI?.storage?.local) {
+      await browserAPI.storage.local.set({ [KEYS.AI_SETTINGS]: merged });
+    }
+    return merged;
+  } catch (error) {
+    console.error('[StreamShield] Error writing AI settings to storage:', error);
+    return { ...DEFAULT_AI_SETTINGS, ...aiSettings };
+  }
+}
+
+/**
+ * Get all AI-generated skip maps from storage.
+ * @returns {Promise<Record<string, {platform: string, videoId: string, title?: string, segments: Array<Object>}>>}
+ */
+export async function getAIMaps() {
+  try {
+    if (!browserAPI?.storage?.local) return {};
+    const result = await browserAPI.storage.local.get(KEYS.AI_MAPS);
+    return result[KEYS.AI_MAPS] || {};
+  } catch (error) {
+    console.error('[StreamShield] Error fetching AI maps:', error);
+    return {};
+  }
+}
+
+/**
+ * Save an AI-generated skip map entry to storage.
+ * @param {string} platform
+ * @param {string} videoId
+ * @param {Object} mapEntry
+ * @returns {Promise<Object>} Saved map entry
+ */
+export async function saveAIMap(platform, videoId, mapEntry) {
+  try {
+    const maps = await getAIMaps();
+    const key = `${platform}:${videoId}`;
+    maps[key] = mapEntry;
+
+    if (browserAPI?.storage?.local) {
+      await browserAPI.storage.local.set({ [KEYS.AI_MAPS]: maps });
+    }
+    return mapEntry;
+  } catch (error) {
+    console.error('[StreamShield] Error saving AI map entry:', error);
+    throw error;
+  }
+}
+
+/**
+ * Delete an AI-generated skip map by platform & videoId.
+ * @param {string} platform
+ * @param {string} videoId
+ * @returns {Promise<boolean>}
+ */
+export async function deleteAIMap(platform, videoId) {
+  try {
+    const maps = await getAIMaps();
+    const key = `${platform}:${videoId}`;
+    if (maps[key]) {
+      delete maps[key];
+      if (browserAPI?.storage?.local) {
+        await browserAPI.storage.local.set({ [KEYS.AI_MAPS]: maps });
+      }
+    }
+    return true;
+  } catch (error) {
+    console.error('[StreamShield] Error deleting AI map:', error);
+    throw error;
+  }
+}
+
+/**
+ * Delete an individual segment from an AI-generated skip map.
+ * @param {string} platform
+ * @param {string} videoId
+ * @param {number} segmentIndex
+ * @returns {Promise<Object>} Updated AI map entry
+ */
+export async function deleteAISegment(platform, videoId, segmentIndex) {
+  try {
+    const maps = await getAIMaps();
+    const key = `${platform}:${videoId}`;
+
+    if (maps[key] && Array.isArray(maps[key].segments)) {
+      maps[key].segments.splice(segmentIndex, 1);
+      if (maps[key].segments.length === 0) {
+        delete maps[key];
+      }
+      if (browserAPI?.storage?.local) {
+        await browserAPI.storage.local.set({ [KEYS.AI_MAPS]: maps });
+      }
+    }
+    return maps[key] || { platform, videoId, segments: [] };
+  } catch (error) {
+    console.error('[StreamShield] Error deleting AI segment:', error);
+    throw error;
+  }
+}
+
 // Re-export constants & API handle
-export { KEYS, LIMITS, DEFAULT_PREFS, browserAPI };
+export { KEYS, LIMITS, DEFAULT_PREFS, DEFAULT_AI_SETTINGS, browserAPI };
