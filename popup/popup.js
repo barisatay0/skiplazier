@@ -1,21 +1,27 @@
 /**
- * StreamShield — Popup Controller
+ * SkipLazier — Popup Controller
  *
  * Initialises the popup UI, wires up toggles, tabs, and custom skip forms,
- * syncs state with chrome.storage.local, and listens for live changes.
+ * syncs state with storage, and listens for live changes.
  */
 
-import { CATEGORIES, CATEGORY_IDS, LIMITS, MSG, STORAGE_KEYS } from '../shared/constants.js';
+import { CATEGORIES, CATEGORY_IDS, MSG, STORAGE_KEYS, PLATFORM_ADAPTERS } from '../shared/constants.js';
 import {
   getPreferences,
   setPreferences,
   getUsage,
   getTimeSaved,
-  isPremium,
   getCustomSkipMaps,
   getAISettings,
   setAISettings,
   getAIMaps,
+  getImportedMaps,
+  importMaps,
+  exportMaps,
+  deleteImportedMap,
+  checkAILimit,
+  resetAIScanUsage,
+  browserAPI
 } from '../shared/storage-utils.js';
 
 /* ──────────────────────────────────────────
@@ -28,17 +34,24 @@ const $usageCount        = document.getElementById('usage-count');
 const $usageBarFill      = document.getElementById('usage-bar-fill');
 const $usageHint         = document.getElementById('usage-hint');
 const $premiumSection    = document.getElementById('premium-section');
-const $premiumCta        = document.getElementById('premium-cta');
 const $footerVersion     = document.getElementById('footer-version');
 const $themeSelector     = document.getElementById('theme-selector');
 
 // Custom & Maps DOM References
 const $customSegmentsList= document.getElementById('custom-segments-list');
 const $globalMapsList    = document.getElementById('global-maps-list');
+const $importedMapsList  = document.getElementById('imported-maps-list');
+
+// Collection DOM References
+const $importFile        = document.getElementById('import-file');
+const $btnExportMaps     = document.getElementById('btn-export-maps');
+const $collectionStatus  = document.getElementById('collection-status');
 
 // AI Settings DOM References
 const $toggleAiEnabled   = document.getElementById('toggle-ai-enabled');
 const $toggleAiAuto      = document.getElementById('toggle-ai-auto');
+const $toggleDevUnlimited= document.getElementById('toggle-dev-unlimited');
+const $btnResetAiCounter = document.getElementById('btn-reset-ai-counter');
 const $aiProvider        = document.getElementById('ai-provider');
 const $aiModel           = document.getElementById('ai-model');
 const $wrapAiModel       = document.getElementById('wrap-ai-model');
@@ -100,22 +113,35 @@ const $customStatus      = document.getElementById('custom-status');
 /** Active tab streaming state */
 let activeStream = { platform: null, videoId: null, title: '' };
 
+function escapeHTML(str) {
+  if (!str) return '';
+  return String(str).replace(/[&<>'"]/g, 
+    tag => ({
+      '&': '&amp;',
+      '<': '&lt;',
+      '>': '&gt;',
+      "'": '&#39;',
+      '"': '&quot;'
+    }[tag] || tag)
+  );
+}
+
 async function renderCustomSegments() {
   if (!$customSegmentsList) return;
   $customSegmentsList.innerHTML = '';
 
   if (!activeStream.platform || !activeStream.videoId) {
-    $customSegmentsList.innerHTML = '<p class="empty-hint">Open a Netflix/YouTube video page to view active rules.</p>';
+    $customSegmentsList.innerHTML = '<p class="empty-hint">Open a supported video page to view active rules.</p>';
     await renderGlobalMaps();
     return;
   }
 
   try {
-    // Fetch all 3 map types + user preferences for active video
-    const [customMaps, aiMaps, skipMapRes, userPrefs] = await Promise.all([
+    const [customMaps, aiMaps, importedMaps, skipMapRes, userPrefs] = await Promise.all([
       getCustomSkipMaps(),
       getAIMaps(),
-      chrome.runtime.sendMessage({
+      getImportedMaps(),
+      browserAPI?.runtime.sendMessage({
         type: MSG.GET_SKIP_MAP,
         platform: activeStream.platform,
         videoId: activeStream.videoId,
@@ -126,6 +152,7 @@ async function renderCustomSegments() {
     const key = `${activeStream.platform}:${activeStream.videoId}`;
     const customEntry = customMaps[key];
     const aiEntry = aiMaps[key];
+    const importedEntry = importedMaps[key];
     const combinedMap = skipMapRes?.skipMap;
 
     const segments = combinedMap?.segments || [];
@@ -136,16 +163,20 @@ async function renderCustomSegments() {
       return;
     }
 
-    segments.forEach((seg, index) => {
+    segments.forEach((seg) => {
       const cat = CATEGORIES[seg.category] || { icon: '⏭️', svg: '', label: seg.category, color: '#888' };
       const isCustom = customEntry?.segments?.some(cs => cs.startTime === seg.startTime && cs.endTime === seg.endTime);
       const isAI = !isCustom && aiEntry?.segments?.some(as => as.startTime === seg.startTime && as.endTime === seg.endTime);
-      const isBundled = !isCustom && !isAI;
+      const isImported = !isCustom && !isAI && importedEntry?.segments?.some(is => is.startTime === seg.startTime && is.endTime === seg.endTime);
+      const isBundled = !isCustom && !isAI && !isImported;
 
       const isCategoryActive = userPrefs.enabled && userPrefs[seg.category] !== false;
 
-      const badgeText = isCustom ? 'Custom' : (isAI ? '✨ AI' : 'Bundled');
-      const badgeClass = isCustom ? 'badge-custom' : (isAI ? 'badge-ai' : 'badge-bundled');
+      let badgeText = 'Bundled';
+      let badgeClass = 'badge-bundled';
+      if (isCustom) { badgeText = 'Custom'; badgeClass = 'badge-custom'; }
+      else if (isAI) { badgeText = '✨ AI'; badgeClass = 'badge-ai'; }
+      else if (isImported) { badgeText = 'Imported'; badgeClass = 'badge-imported'; }
 
       const filterBadge = isCategoryActive
         ? '<span class="badge-source badge-active" title="Category active in Filters">Active</span>'
@@ -155,13 +186,13 @@ async function renderCustomSegments() {
       item.className = `custom-segment-item${isCategoryActive ? '' : ' seg-disabled'}`;
       item.innerHTML = `
         <div class="custom-seg-info">
-          <span class="custom-seg-cat">${cat.svg || cat.icon} ${cat.label}</span>
+          <span class="custom-seg-cat">${cat.svg || cat.icon} ${escapeHTML(cat.label)}</span>
           <span class="custom-seg-time">${formatDuration(seg.startTime)} - ${formatDuration(seg.endTime)}</span>
           <div style="display:flex; gap:4px; align-items:center; margin-top:2px;">
-            <span class="badge-source ${badgeClass}">${badgeText}</span>
+            <span class="badge-source ${badgeClass}">${escapeHTML(badgeText)}</span>
             ${filterBadge}
           </div>
-          <span class="custom-seg-label">${seg.label ? seg.label : ''}</span>
+          <span class="custom-seg-label">${seg.label ? escapeHTML(seg.label) : ''}</span>
         </div>
         ${!isBundled ? `
           <button class="btn-delete-seg" type="button" title="Delete Segment">
@@ -177,7 +208,7 @@ async function renderCustomSegments() {
             if (isCustom) {
               const customIndex = customEntry.segments.findIndex(cs => cs.startTime === seg.startTime && cs.endTime === seg.endTime);
               if (customIndex !== -1) {
-                await chrome.runtime.sendMessage({
+                await browserAPI?.runtime.sendMessage({
                   type: MSG.DELETE_CUSTOM_SEGMENT,
                   platform: activeStream.platform,
                   videoId: activeStream.videoId,
@@ -187,17 +218,29 @@ async function renderCustomSegments() {
             } else if (isAI) {
               const aiIndex = aiEntry.segments.findIndex(as => as.startTime === seg.startTime && as.endTime === seg.endTime);
               if (aiIndex !== -1) {
-                await chrome.runtime.sendMessage({
+                await browserAPI?.runtime.sendMessage({
                   type: MSG.DELETE_AI_SEGMENT,
                   platform: activeStream.platform,
                   videoId: activeStream.videoId,
                   segmentIndex: aiIndex,
                 });
               }
+            } else if (isImported) {
+                // Delete from imported entry (this is tricky as it mutates the storage manually here rather than through a helper for individual segments)
+                // For simplicity, we could just delete the whole imported map, or let them delete it from the imported maps list.
+                // Assuming they can delete it here:
+                importedEntry.segments = importedEntry.segments.filter(is => !(is.startTime === seg.startTime && is.endTime === seg.endTime));
+                if (importedEntry.segments.length === 0) {
+                    await deleteImportedMap(key);
+                } else {
+                    const allImported = await getImportedMaps();
+                    allImported[key] = importedEntry;
+                    await browserAPI.storage.local.set({ [STORAGE_KEYS.IMPORTED_MAPS]: allImported });
+                }
             }
             await renderCustomSegments();
           } catch (err) {
-            console.error('[StreamShield] Error deleting segment:', err);
+            console.error('[SkipLazier] Error deleting segment:', err);
           }
         });
       }
@@ -207,7 +250,7 @@ async function renderCustomSegments() {
 
     await renderGlobalMaps();
   } catch (err) {
-    console.error('[StreamShield] Error rendering active segments:', err);
+    console.error('[SkipLazier] Error rendering active segments:', err);
   }
 }
 
@@ -240,7 +283,7 @@ async function renderGlobalMaps() {
       item.className = 'custom-segment-item';
       item.innerHTML = `
         <div class="custom-seg-info">
-          <span class="custom-seg-cat" style="font-weight:600; color:var(--text-primary);">${title}</span>
+          <span class="custom-seg-cat" style="font-weight:600; color:var(--text-primary);">${escapeHTML(title)}</span>
           <span class="custom-seg-time">${segCount} segment(s)</span>
           ${aiEntry ? '<span class="badge-source badge-ai">✨ AI</span>' : ''}
           ${customEntry ? '<span class="badge-source badge-custom">Custom</span>' : ''}
@@ -254,13 +297,12 @@ async function renderGlobalMaps() {
       deleteBtn.addEventListener('click', async () => {
         try {
           if (customEntry) {
-            // Delete all custom segments by setting empty segments
             const storage = await getCustomSkipMaps();
             delete storage[key];
-            await chrome.storage.local.set({ streamshield_custom_maps: storage });
+            await browserAPI?.storage.local.set({ [STORAGE_KEYS.CUSTOM_MAPS]: storage });
           }
           if (aiEntry) {
-            await chrome.runtime.sendMessage({
+            await browserAPI?.runtime.sendMessage({
               type: MSG.DELETE_AI_MAP,
               platform,
               videoId,
@@ -268,14 +310,63 @@ async function renderGlobalMaps() {
           }
           await renderCustomSegments();
         } catch (err) {
-          console.error('[StreamShield] Error deleting saved map:', err);
+          console.error('[SkipLazier] Error deleting saved map:', err);
         }
       });
 
       $globalMapsList.appendChild(item);
     });
   } catch (err) {
-    console.error('[StreamShield] Error rendering global maps:', err);
+    console.error('[SkipLazier] Error rendering global maps:', err);
+  }
+}
+
+async function renderImportedMaps() {
+  if (!$importedMapsList) return;
+  $importedMapsList.innerHTML = '';
+  
+  try {
+      const importedMaps = await getImportedMaps();
+      const keys = Object.keys(importedMaps);
+      
+      if (keys.length === 0) {
+          $importedMapsList.innerHTML = '<p class="empty-hint">No maps imported yet.</p>';
+          return;
+      }
+      
+      keys.forEach((key) => {
+          const entry = importedMaps[key];
+          const segCount = entry?.segments?.length || 0;
+          const title = entry?.title || key;
+          
+          const item = document.createElement('div');
+          item.className = 'custom-segment-item';
+          item.innerHTML = `
+            <div class="custom-seg-info">
+              <span class="custom-seg-cat" style="font-weight:600; color:var(--text-primary);">${escapeHTML(title)}</span>
+              <span class="custom-seg-time">${segCount} segment(s)</span>
+              <span class="badge-source badge-imported">Imported</span>
+            </div>
+            <button class="btn-delete-seg" type="button" title="Delete Imported Map">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+            </button>
+          `;
+          
+          const deleteBtn = item.querySelector('.btn-delete-seg');
+          deleteBtn.addEventListener('click', async () => {
+              try {
+                  await deleteImportedMap(key);
+                  await renderImportedMaps();
+                  await renderCustomSegments();
+              } catch (err) {
+                  console.error('[SkipLazier] Error deleting imported map:', err);
+              }
+          });
+          
+          $importedMapsList.appendChild(item);
+      });
+  } catch (err) {
+      console.error('[SkipLazier] Error rendering imported maps:', err);
   }
 }
 
@@ -297,8 +388,8 @@ function renderCategoryCards() {
     card.innerHTML = `
       <span class="category-icon" aria-hidden="true">${cat.svg || cat.icon}</span>
       <div class="category-info">
-        <div class="category-label">${cat.label}</div>
-        <div class="category-desc">${cat.description}</div>
+        <div class="category-label">${escapeHTML(cat.label)}</div>
+        <div class="category-desc">${escapeHTML(cat.description)}</div>
       </div>
       <label class="toggle-switch" for="toggle-${id}">
         <input type="checkbox" id="toggle-${id}" data-category="${id}" />
@@ -318,7 +409,7 @@ function renderCategoryCards() {
 
 async function detectActiveTabContext() {
   try {
-    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    const [tab] = await browserAPI?.tabs.query({ active: true, currentWindow: true });
     if (!tab || !tab.url) {
       setContextIdle('Extension active');
       return;
@@ -328,23 +419,47 @@ async function detectActiveTabContext() {
     let platform = null;
     let videoId = null;
 
-    if (url.hostname.includes('netflix.com')) {
-      platform = 'netflix';
-      const match = url.pathname.match(/\/watch\/(\d+)/);
-      if (match) videoId = match[1];
-    } else if (url.hostname.includes('youtube.com')) {
-      platform = 'youtube';
-      videoId = url.searchParams.get('v');
+    for (const adapter of PLATFORM_ADAPTERS) {
+      if (adapter.hostPatterns.some(pattern => url.hostname.includes(pattern))) {
+        platform = adapter.id;
+        videoId = adapter.extractVideoId(tab.url);
+        break;
+      }
     }
 
-    if (platform && videoId) {
+    if (!platform) {
+      platform = 'generic';
+      // Attempt generic id extraction
+      const u = new URL(tab.url);
+      const patterns = [
+        /\/watch\/([^/?#]+)/,
+        /\/video\/([^/?#]+)/,
+        /\/embed\/([^/?#]+)/,
+        /\/play\/([^/?#]+)/,
+        /\/v\/([^/?#]+)/,
+        /[?&]v=([^&#]+)/,
+        /[?&]id=([^&#]+)/,
+      ];
+      for (const pattern of patterns) {
+        const match = u.href.match(pattern);
+        if (match) {
+            videoId = match[1];
+            break;
+        }
+      }
+      if (!videoId) {
+        videoId = u.pathname.replace(/\//g, '_').replace(/^_|_$/g, '') || u.hostname;
+      }
+    }
+
+    if (platform && videoId && platform !== 'generic') {
       activeStream = { platform, videoId, title: tab.title || `${platform} video` };
       $contextDot.classList.add('active');
       $contextText.textContent = `Active on ${platform.toUpperCase()} (${videoId})`;
-    } else if (platform) {
+    } else if (platform !== 'generic') {
       setContextIdle(`Connected to ${platform.toUpperCase()}`);
     } else {
-      setContextIdle('Shield ready (open Netflix or YouTube)');
+      setContextIdle('Shield ready');
     }
   } catch (err) {
     setContextIdle('Shield active');
@@ -401,42 +516,47 @@ function updateCategoryDisabledState(masterEnabled) {
   });
 }
 
-function updateUsageMeter(skipCount, premium) {
-  const max = LIMITS.FREE_SKIPS_PER_MONTH;
-
-  if (premium) {
+async function updateUsageMeterUI() {
+  const usageStatus = await checkAILimit();
+  
+  if (usageStatus.premium) {
     $usageCount.textContent = '';
     $usageCount.classList.remove('limit-reached');
     $usageCount.classList.add('is-premium');
     $usageCount.innerHTML = '<span class="badge-unlimited">∞ Unlimited</span>';
     $usageBarFill.style.width = '100%';
     $usageBarFill.classList.remove('limit-reached');
-    $usageHint.textContent = 'Premium member — no limits!';
+    $usageHint.textContent = 'Premium member — unlimited AI scans!';
     $usageHint.classList.remove('limit-reached');
+    
+    $premiumSection.classList.add('hidden');
     return;
   }
 
-  const clamped = Math.min(skipCount, max);
-  const pct = Math.round((clamped / max) * 100);
+  const { aiScanCount, maxAIScans, aiLimitReached } = usageStatus;
+  const clamped = Math.min(aiScanCount, maxAIScans);
+  const pct = Math.round((clamped / maxAIScans) * 100);
 
   $usageCount.classList.remove('is-premium');
   $usageCount.innerHTML = '';
-  $usageCount.textContent = `${skipCount} / ${max} used`;
+  $usageCount.textContent = `${aiScanCount} / ${maxAIScans} used`;
 
   $usageBarFill.style.width = `${pct}%`;
-  $usageBarFill.setAttribute('aria-valuenow', String(skipCount));
+  $usageBarFill.setAttribute('aria-valuenow', String(aiScanCount));
 
-  if (skipCount >= max) {
+  if (aiLimitReached) {
     $usageCount.classList.add('limit-reached');
     $usageBarFill.classList.add('limit-reached');
-    $usageHint.textContent = 'Limit reached! Upgrade for unlimited skips.';
+    $usageHint.textContent = 'Limit reached! Upgrade for unlimited AI scans.';
     $usageHint.classList.add('limit-reached');
   } else {
     $usageCount.classList.remove('limit-reached');
     $usageBarFill.classList.remove('limit-reached');
-    $usageHint.textContent = `${max - skipCount} skips remaining this month`;
+    $usageHint.textContent = `${maxAIScans - aiScanCount} AI scans remaining this month`;
     $usageHint.classList.remove('limit-reached');
   }
+  
+  $premiumSection.classList.remove('hidden');
 }
 
 /**
@@ -471,7 +591,7 @@ async function renderInsights() {
       item.className = 'breakdown-item';
       item.innerHTML = `
         <div class="breakdown-item-header">
-          <span class="breakdown-item-label">${cat.svg || cat.icon} ${cat.label}</span>
+          <span class="breakdown-item-label">${cat.svg || cat.icon} ${escapeHTML(cat.label)}</span>
           <span class="breakdown-item-val">${formatDuration(sec)}</span>
         </div>
         <div class="breakdown-track">
@@ -481,7 +601,7 @@ async function renderInsights() {
       $categoryBreakdown.appendChild(item);
     }
   } catch (err) {
-    console.error('[StreamShield] Failed to render insights:', err);
+    console.error('[SkipLazier] Failed to render insights:', err);
   }
 }
 
@@ -519,7 +639,7 @@ async function handleCustomSkipSubmit(e) {
 
   if (!activeStream.platform || !activeStream.videoId) {
     $customStatus.className = 'custom-status error';
-    $customStatus.textContent = '❌ Please open a Netflix or YouTube video page first.';
+    $customStatus.textContent = '❌ Please open a supported video page first.';
     return;
   }
 
@@ -542,7 +662,7 @@ async function handleCustomSkipSubmit(e) {
   };
 
   try {
-    const response = await chrome.runtime.sendMessage({
+    const response = await browserAPI?.runtime.sendMessage({
       type: MSG.SAVE_CUSTOM_SEGMENT,
       platform: activeStream.platform,
       videoId: activeStream.videoId,
@@ -562,6 +682,71 @@ async function handleCustomSkipSubmit(e) {
   } catch (err) {
     $customStatus.className = 'custom-status error';
     $customStatus.textContent = `❌ Failed to save skip segment: ${err.message}`;
+  }
+}
+
+/* ──────────────────────────────────────────
+   Collection Helpers
+   ────────────────────────────────────────── */
+
+async function handleImportFile(e) {
+  $collectionStatus.className = 'custom-status';
+  $collectionStatus.textContent = '';
+  
+  const file = e.target.files?.[0];
+  if (!file) return;
+  
+  try {
+      const text = await file.text();
+      const bundle = JSON.parse(text);
+      const result = await importMaps(bundle);
+      
+      if (result.errors.length > 0) {
+          $collectionStatus.className = 'custom-status error';
+          $collectionStatus.textContent = `Import finished with errors: Imported ${result.imported}, Skipped ${result.skipped}`;
+          console.warn('[SkipLazier] Import errors:', result.errors);
+      } else {
+          $collectionStatus.className = 'custom-status success';
+          $collectionStatus.textContent = `✅ Successfully imported ${result.imported} maps!`;
+      }
+      
+      await renderImportedMaps();
+      await renderCustomSegments();
+  } catch (err) {
+      $collectionStatus.className = 'custom-status error';
+      $collectionStatus.textContent = `❌ Import failed: ${err.message}`;
+  }
+  
+  e.target.value = '';
+}
+
+async function handleExportMaps() {
+  $collectionStatus.className = 'custom-status';
+  $collectionStatus.textContent = '';
+  
+  try {
+      const bundle = await exportMaps();
+      const json = JSON.stringify(bundle, null, 2);
+      const blob = new Blob([json], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      
+      const date = new Date().toISOString().split('T')[0];
+      const filename = `skiplazier-maps-${date}.json`;
+      
+      // trigger download
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      
+      $collectionStatus.className = 'custom-status success';
+      $collectionStatus.textContent = `✅ Maps exported successfully!`;
+  } catch (err) {
+      $collectionStatus.className = 'custom-status error';
+      $collectionStatus.textContent = `❌ Export failed: ${err.message}`;
   }
 }
 
@@ -590,6 +775,8 @@ function handleTabClick(e) {
     renderInsights();
   } else if (targetTab === 'tab-custom') {
     renderCustomSegments();
+  } else if (targetTab === 'tab-collection') {
+    renderImportedMaps();
   }
 }
 
@@ -599,7 +786,7 @@ async function handleMasterToggle() {
     await setPreferences({ enabled });
     updateCategoryDisabledState(enabled);
   } catch (err) {
-    console.error('[StreamShield] Failed to save master toggle:', err);
+    console.error('[SkipLazier] Failed to save master toggle:', err);
   }
 }
 
@@ -610,7 +797,7 @@ async function handleCategoryToggle(e) {
   try {
     await setPreferences({ [toggle.dataset.category]: toggle.checked });
   } catch (err) {
-    console.error('[StreamShield] Failed to save category toggle:', err);
+    console.error('[SkipLazier] Failed to save category toggle:', err);
   }
 }
 
@@ -619,7 +806,7 @@ async function handleSkipModeChange(e) {
   try {
     await setPreferences({ skipMode });
   } catch (err) {
-    console.error('[StreamShield] Failed to save skip mode:', err);
+    console.error('[SkipLazier] Failed to save skip mode:', err);
   }
 }
 
@@ -628,14 +815,8 @@ async function handleMuteToggle() {
     const muteJumpscares = $toggleMute.checked;
     await setPreferences({ muteJumpscares });
   } catch (err) {
-    console.error('[StreamShield] Failed to save mute preference:', err);
+    console.error('[SkipLazier] Failed to save mute preference:', err);
   }
-}
-
-function handlePremiumClick() {
-  chrome.tabs.create({
-    url: 'https://streamshield.app/upgrade?ref=popup',
-  });
 }
 
 function handleStorageChange(changes, areaName) {
@@ -646,21 +827,12 @@ function handleStorageChange(changes, areaName) {
     if (newPrefs) applyPreferences(newPrefs);
   }
 
-  if (changes[STORAGE_KEYS.USAGE]) {
-    const newUsage = changes[STORAGE_KEYS.USAGE].newValue;
-    if (newUsage) {
-      isPremium().then((premium) => {
-        updateUsageMeter(newUsage.skipCount, premium);
-      });
-    }
+  if (changes[STORAGE_KEYS.USAGE] || changes[STORAGE_KEYS.PREMIUM]) {
+    updateUsageMeterUI();
   }
 
   if (changes[STORAGE_KEYS.TIME_SAVED]) {
     renderInsights();
-  }
-
-  if (changes[STORAGE_KEYS.PREMIUM]) {
-    refreshAll();
   }
 }
 
@@ -670,26 +842,21 @@ function handleStorageChange(changes, areaName) {
 
 async function refreshAll() {
   try {
-    const [prefs, usage, premium] = await Promise.all([
-      getPreferences(),
-      getUsage(),
-      isPremium(),
-    ]);
+    const prefs = await getPreferences();
 
     applyPreferences(prefs);
-    updateUsageMeter(usage.skipCount, premium);
+    await updateUsageMeterUI();
     await renderInsights();
 
-    $premiumSection.classList.toggle('hidden', premium);
   } catch (err) {
-    console.error('[StreamShield] Failed to load popup data:', err);
+    console.error('[SkipLazier] Failed to load popup data:', err);
   }
 }
 
 function setVersion() {
   try {
-    const manifest = chrome.runtime.getManifest();
-    $footerVersion.textContent = `v${manifest.version}`;
+    const manifest = browserAPI?.runtime.getManifest();
+    $footerVersion.textContent = `v${manifest?.version || '1.0.0'}`;
   } catch {
     $footerVersion.textContent = 'v1.0.0';
   }
@@ -702,7 +869,7 @@ async function handleThemeChange() {
   try {
     await setPreferences({ theme });
   } catch (err) {
-    console.error('[StreamShield] Failed to save theme:', err);
+    console.error('[SkipLazier] Failed to save theme:', err);
   }
 }
 
@@ -738,6 +905,7 @@ async function loadAISettingsUI() {
     const ai = await getAISettings();
     $toggleAiEnabled.checked = !!ai.enabled;
     $toggleAiAuto.checked = !!ai.autoAnalyze;
+    if ($toggleDevUnlimited) $toggleDevUnlimited.checked = !!ai.devUnlimited;
     $aiProvider.value = ai.provider || 'gemini';
     $aiApiKey.value = ai.apiKey || '';
     if ($aiCustomEndpoint) $aiCustomEndpoint.value = ai.customEndpoint || 'http://localhost:11434/v1';
@@ -745,7 +913,7 @@ async function loadAISettingsUI() {
 
     updateModelOptions(ai.provider || 'gemini', ai.model || 'gemini-2.5-flash');
   } catch (err) {
-    console.error('[StreamShield] Failed to load AI settings into UI:', err);
+    console.error('[SkipLazier] Failed to load AI settings into UI:', err);
   }
 }
 
@@ -763,6 +931,7 @@ async function handleSaveAISettings() {
     const settings = {
       enabled: $toggleAiEnabled.checked,
       autoAnalyze: $toggleAiAuto.checked,
+      devUnlimited: $toggleDevUnlimited?.checked || false,
       provider,
       model: provider === 'local' ? ($aiCustomModel?.value?.trim() || 'llama3.2') : $aiModel.value,
       customEndpoint: $aiCustomEndpoint?.value?.trim() || 'http://localhost:11434/v1',
@@ -795,7 +964,7 @@ async function handleTestAIKey() {
   }
 
   try {
-    const res = await chrome.runtime.sendMessage({
+    const res = await browserAPI?.runtime.sendMessage({
       type: MSG.TEST_AI_KEY,
       apiKey: key,
       provider,
@@ -828,7 +997,7 @@ async function handleManualAIScan() {
 
   if (!activeStream.platform || !activeStream.videoId) {
     $aiSettingsStatus.className = 'custom-status error';
-    $aiSettingsStatus.textContent = '❌ Please open a Netflix or YouTube video first.';
+    $aiSettingsStatus.textContent = '❌ Please open a supported video first.';
     return;
   }
 
@@ -837,13 +1006,13 @@ async function handleManualAIScan() {
 
   try {
     // Clear old AI map first to force fresh re-analysis
-    await chrome.runtime.sendMessage({
+    await browserAPI?.runtime.sendMessage({
       type: MSG.DELETE_AI_MAP,
       platform: activeStream.platform,
       videoId: activeStream.videoId,
     }).catch(() => null);
 
-    const response = await chrome.runtime.sendMessage({
+    const response = await browserAPI?.runtime.sendMessage({
       type: MSG.ANALYZE_WITH_AI,
       platform: activeStream.platform,
       videoId: activeStream.videoId,
@@ -895,9 +1064,14 @@ function bindEvents() {
   if ($customForm) {
     $customForm.addEventListener('submit', handleCustomSkipSubmit);
   }
-
-  // Premium CTA
-  $premiumCta.addEventListener('click', handlePremiumClick);
+  
+  // Collection Actions
+  if ($importFile) {
+    $importFile.addEventListener('change', handleImportFile);
+  }
+  if ($btnExportMaps) {
+    $btnExportMaps.addEventListener('click', handleExportMaps);
+  }
 
   // AI Settings
   if ($aiProvider) {
@@ -916,8 +1090,26 @@ function bindEvents() {
     $btnManualAiScan.addEventListener('click', handleManualAIScan);
   }
 
+  // Developer & Test Controls
+  if ($toggleDevUnlimited) {
+    $toggleDevUnlimited.addEventListener('change', async () => {
+      await setAISettings({ devUnlimited: $toggleDevUnlimited.checked });
+      await updateUsageMeterUI();
+    });
+  }
+  if ($btnResetAiCounter) {
+    $btnResetAiCounter.addEventListener('click', async () => {
+      await resetAIScanUsage();
+      await updateUsageMeterUI();
+      if ($aiSettingsStatus) {
+        $aiSettingsStatus.className = 'custom-status success';
+        $aiSettingsStatus.textContent = '✅ AI scan counter reset to 0!';
+      }
+    });
+  }
+
   // Storage listener
-  chrome.storage.onChanged.addListener(handleStorageChange);
+  browserAPI?.storage.onChanged.addListener(handleStorageChange);
 }
 
 async function init() {
@@ -928,6 +1120,7 @@ async function init() {
   await refreshAll();
   await loadAISettingsUI();
   await renderCustomSegments();
+  await renderImportedMaps();
 }
 
 document.addEventListener('DOMContentLoaded', init);

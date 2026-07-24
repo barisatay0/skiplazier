@@ -1,5 +1,5 @@
 /**
- * StreamShield — Popup Stylesheet
+ * SkipLazier — Popup Stylesheet
  *
  * Dark-themed, premium design with glassmorphism cards,
  * animated toggle switches, gradient usage meter, and
@@ -8,7 +8,7 @@
 
 /* ─── Design Tokens & Themes ─── */
 :root {
-  /* Default Dark (StreamShield Neon) */
+  /* Default Dark (SkipLazier Neon) */
   --bg-primary:   #0D0D14;
   --bg-secondary: #14141F;
   --bg-card:      #1A1A2E;
@@ -688,9 +688,6 @@ input:checked + .toggle-slider:before {
   color: var(--accent-danger);
 }
 
-/* Note: .custom-segments-list and .custom-segment-item are defined
-   in the "Custom Segments List UI" section below. */
-
 .empty-hint {
   font-size: 11px;
   color: var(--text-dim);
@@ -774,6 +771,12 @@ input:checked + .toggle-slider:before {
   border: 1px solid rgba(107, 114, 128, 0.4);
 }
 
+.badge-imported {
+  background: rgba(52, 211, 153, 0.2);
+  color: #34d399;
+  border: 1px solid rgba(52, 211, 153, 0.4);
+}
+
 .badge-active {
   background: rgba(52, 211, 153, 0.2);
   color: #34d399;
@@ -814,69 +817,23 @@ input:checked + .toggle-slider:before {
   background: rgba(239, 68, 68, 0.2);
 }
 
-/* Premium Section CTA */
-.premium-section {
+/* Premium Section CTA Inline */
+.premium-section-inline {
   text-align: center;
-}
-
-.premium-cta {
-  width: 100%;
-  padding: 12px 16px;
-  border: none;
+  padding: 8px;
+  background: rgba(168, 85, 247, 0.1);
+  border: 1px solid rgba(168, 85, 247, 0.3);
   border-radius: var(--radius-md);
-  font-family: inherit;
-  font-size: 14px;
-  font-weight: 700;
-  color: #fff;
-  cursor: pointer;
-  position: relative;
-  overflow: hidden;
-  background: linear-gradient(135deg,
-    var(--accent-primary),
-    var(--accent-secondary),
-    var(--accent-pink),
-    var(--accent-primary));
-  background-size: 300% 300%;
-  box-shadow:
-    0 4px 20px rgba(108, 99, 255, 0.35),
-    0 0 40px rgba(168, 85, 247, 0.15);
-  animation: gradient-shift 4s ease infinite, glow-pulse 3s ease-in-out infinite;
-  transition:
-    transform var(--transition-fast),
-    box-shadow var(--transition-fast),
-    filter var(--transition-fast);
+  margin-top: auto;
 }
 
-.premium-cta:hover {
-  transform: scale(1.02);
-  filter: brightness(1.1);
-  box-shadow:
-    0 6px 28px rgba(108, 99, 255, 0.5),
-    0 0 60px rgba(168, 85, 247, 0.25);
-}
-
-.premium-cta:active {
-  transform: scale(0.99);
-}
-
-@keyframes gradient-shift {
-  0%   { background-position: 0% 50%; }
-  50%  { background-position: 100% 50%; }
-  100% { background-position: 0% 50%; }
-}
-
-@keyframes glow-pulse {
-  0%, 100% { box-shadow: 0 4px 20px rgba(108, 99, 255, 0.35), 0 0 40px rgba(168, 85, 247, 0.15); }
-  50%      { box-shadow: 0 4px 28px rgba(108, 99, 255, 0.55), 0 0 60px rgba(168, 85, 247, 0.3); }
-}
-
-.premium-subtext {
+.premium-inline-text {
   font-size: 11px;
-  color: var(--text-secondary);
-  margin-top: 6px;
+  font-weight: 600;
+  color: var(--accent-secondary);
 }
 
-.premium-section.hidden {
+.premium-section-inline.hidden {
   display: none;
 }
 
@@ -914,7 +871,7 @@ input:checked + .toggle-slider:before {
   margin-top: 6px;
 }
 
-.settings-actions button {
+.settings-actions button, .settings-actions label {
   flex: 1;
 }
 
@@ -943,6 +900,22 @@ input:checked + .toggle-slider:before {
 .btn-ai-action:hover {
   filter: brightness(1.15);
   box-shadow: 0 6px 18px rgba(108, 99, 255, 0.45);
+}
+
+.disabled-ui {
+  opacity: 0.5;
+  pointer-events: none;
+}
+
+.community-placeholder {
+  text-align: center;
+  padding: 16px;
+  background: var(--bg-secondary);
+  border: 1px dashed var(--border-light);
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  font-style: italic;
+  font-size: 11px;
 }
 
 /* Footer */

@@ -1,99 +1,31 @@
 /**
- * StreamShield — Content Script (content.js)
+ * SkipLazier — Content Script (content.js)
  * ===========================================================================
- * Runs in the ISOLATED WORLD on netflix.com and youtube.com.
- * Cannot use ES module imports; everything is self-contained in an IIFE.
+ * Runs in the ISOLATED WORLD on streaming platforms.
  *
  * Responsibilities:
- *  1. Detect platform (Netflix / YouTube) from hostname
- *  2. Extract video ID from URL
+ *  1. Detect platform adapter from hostname (fallback to generic)
+ *  2. Extract video ID from URL using adapter
  *  3. Observe DOM for <video> elements via MutationObserver
- *  4. Handle SPA navigation (YouTube: yt-navigate-finish, Netflix: URL polling)
+ *  4. Handle SPA navigation using adapter events or polling
  *  5. Fetch skip maps from the service worker
  *  6. Run a requestAnimationFrame loop checking currentTime against segments
- *  7. Enforce freemium limits and user preferences
- *  8. Show toast overlay (Shadow DOM) on skip
- *  9. Show limit-reached overlay when free quota is exhausted
- * 10. Sync preferences in real-time via chrome.storage.onChanged
+ *  7. Enforce user preferences
+ *  8. Show toast and prompt overlays (Shadow DOM) on skip
+ *  9. Sync preferences in real-time via chrome.storage.onChanged
  * ===========================================================================
  */
-(function StreamShieldContentScript() {
+import {
+  CATEGORIES,
+  MSG,
+  STORAGE_KEYS,
+  DEFAULT_PREFS,
+  PLATFORM_ADAPTERS,
+  GENERIC_ADAPTER
+} from '../shared/constants.js';
+
+(function SkipLazierContentScript() {
   'use strict';
-
-  // =========================================================================
-  // § 1 — INLINED CONSTANTS (synced with shared/constants.js)
-  // =========================================================================
-
-  const CATEGORIES = {
-    filler: {
-      id: 'filler',
-      label: 'Filler & Fluff',
-      icon: '💤',
-      svg: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 19 22 12 13 5 13 19"/><polygon points="2 19 11 12 2 5 2 19"/></svg>`,
-      color: '#8B8FE8',
-    },
-    gore: {
-      id: 'gore',
-      label: 'Gore & Graphic Violence',
-      icon: '🩸',
-      svg: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg>`,
-      color: '#E85D5D',
-    },
-    horror: {
-      id: 'horror',
-      label: 'Horror & Jumpscares',
-      icon: '👻',
-      svg: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 10h.01M15 10h.01M12 2a8 8 0 0 0-8 8v11l3-3 3 3 2-2 2 2 3-3 3 3V10a8 8 0 0 0-8-8z"/></svg>`,
-      color: '#E8A84C',
-    },
-    nsfw: {
-      id: 'nsfw',
-      label: 'NSFW / Explicit Content',
-      icon: '🔞',
-      svg: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>`,
-      color: '#D94FB3',
-    },
-  };
-
-  const MSG = {
-    GET_SKIP_MAP: 'GET_SKIP_MAP',
-    CHECK_USAGE: 'CHECK_USAGE',
-    INCREMENT_USAGE: 'INCREMENT_USAGE',
-    LIMIT_REACHED: 'LIMIT_REACHED',
-    CONTENT_READY: 'CONTENT_READY',
-    PREFS_UPDATED: 'PREFS_UPDATED',
-    OPEN_PREMIUM: 'OPEN_PREMIUM',
-    SAVE_CUSTOM_SEGMENT: 'SAVE_CUSTOM_SEGMENT',
-    DELETE_CUSTOM_SEGMENT: 'DELETE_CUSTOM_SEGMENT',
-    GET_TIME_SAVED: 'GET_TIME_SAVED',
-  };
-
-  const STORAGE_KEYS = {
-    PREFERENCES: 'streamshield_preferences',
-    USAGE: 'streamshield_usage',
-    PREMIUM: 'streamshield_premium',
-    EPISODES_WATCHED: 'streamshield_episodes',
-    TIME_SAVED: 'streamshield_time_saved',
-    CUSTOM_MAPS: 'streamshield_custom_maps',
-    AI_MAPS: 'streamshield_ai_maps',
-    AI_SETTINGS: 'streamshield_ai_settings',
-  };
-
-  const LIMITS = {
-    FREE_SKIPS_PER_MONTH: 15,
-    FREE_EPISODES_PER_SERIES: 2,
-  };
-
-  const DEFAULT_PREFS = {
-    enabled: true,
-    filler: true,
-    gore: false,
-    horror: false,
-    nsfw: false,
-    skipMode: 'auto',
-    muteJumpscares: false,
-    theme: 'dark',
-  };
 
   /**
    * Helper function to sanitize user input for HTML string interpolation (XSS defense).
@@ -111,7 +43,7 @@
   }
 
   // =========================================================================
-  // § 1.5 — THEME PALETTES & COLOR UTILS
+  // § 1 — THEME PALETTES & COLOR UTILS
   // =========================================================================
 
   const THEME_PALETTES = {
@@ -242,45 +174,35 @@
   // =========================================================================
 
   /**
-   * Identify the streaming platform from the current hostname.
-   * @returns {'netflix'|'youtube'|null}
+   * Identify the streaming platform adapter from the current hostname.
+   * Falls back to GENERIC_ADAPTER.
+   * @returns {Object}
    */
-  function detectPlatform() {
+  function detectAdapter() {
     const host = window.location.hostname;
-    if (host.includes('netflix.com')) return 'netflix';
-    if (host.includes('youtube.com')) return 'youtube';
-    return null;
+    for (const adapter of PLATFORM_ADAPTERS) {
+      if (adapter.hostPatterns.some(pattern => host.includes(pattern))) {
+        return adapter;
+      }
+    }
+    return GENERIC_ADAPTER;
   }
 
   /**
-   * Extract the video / content ID from the current URL.
-   * Netflix: /watch/<id>  →  id
-   * YouTube: ?v=<id>      →  id
-   * @param {'netflix'|'youtube'} platform
+   * Extract the video / content ID from the current URL using the adapter.
+   * @param {Object} adapter
    * @returns {string|null}
    */
-  function extractVideoId(platform) {
-    const url = new URL(window.location.href);
-
-    if (platform === 'netflix') {
-      const match = url.pathname.match(/\/watch\/(\d+)/);
-      return match ? match[1] : null;
-    }
-
-    if (platform === 'youtube') {
-      return url.searchParams.get('v') || null;
-    }
-
-    return null;
+  function extractVideoId(adapter) {
+    return adapter.extractVideoId(window.location.href);
   }
 
   // =========================================================================
   // § 3 — STATE
   // =========================================================================
 
-  /** The detected platform for this page */
-  const platform = detectPlatform();
-  if (!platform) return; // Not a supported site — bail out silently
+  /** The detected adapter for this page */
+  const adapter = detectAdapter();
 
   /** Currently tracked <video> element */
   let activeVideo = null;
@@ -297,17 +219,8 @@
   /** Set of segment indices that were skipped and then manually rewound by the user */
   const revisitedSegments = new Set();
 
-  /** Set of segment indices where the user dismissed the limit overlay */
-  const dismissedLimitSegments = new Set();
-
   /** User preferences (kept in sync via storage listener) */
   let prefs = { ...DEFAULT_PREFS };
-
-  /** Freemium usage state */
-  let usageState = { limitReached: false, skipCount: 0, maxSkips: LIMITS.FREE_SKIPS_PER_MONTH };
-
-  /** Whether user has premium subscription */
-  let isPremium = false;
 
   /** Timestamp of the last skip to prevent rapid re-triggers */
   let lastSkipTime = -Infinity;
@@ -321,13 +234,13 @@
   /** rAF handle so we can cancel on cleanup */
   let rafHandle = null;
 
-  /** Last known URL for SPA navigation polling (Netflix) */
+  /** Last known URL for SPA navigation polling */
   let lastUrl = window.location.href;
 
   /** Set of segment indices already skipped in the current playback pass */
   const recentlySkipped = new Set();
 
-  /** Timestamp (ms) when StreamShield last triggered a programmatic seek */
+  /** Timestamp (ms) when SkipLazier last triggered a programmatic seek */
   let lastProgrammaticSeekTime = 0;
 
   /** Audio mute backup state when muting jumpscares */
@@ -338,12 +251,6 @@
   // § 4 — SERVICE WORKER MESSAGING HELPERS
   // =========================================================================
 
-  /**
-   * Send a message to the service worker and return the response.
-   * @param {string} type  — MSG constant
-   * @param {Object} [data] — optional payload
-   * @returns {Promise<any>}
-   */
   /**
    * Send a message to the service worker with automatic retry & exponential backoff.
    * Handles cold-starts when the MV3 Service Worker is waking up from idle state.
@@ -379,41 +286,21 @@
   }
 
   // =========================================================================
-  // § 5 — PREFERENCES & USAGE SYNC
+  // § 5 — PREFERENCES SYNC
   // =========================================================================
 
   /**
-   * Load initial preferences and usage state from chrome.storage.local.
+   * Load initial preferences from chrome.storage.local.
    * Uses direct local storage first to guarantee non-blocking offline readiness.
    */
-  async function loadPreferencesAndUsage() {
+  async function loadPreferences() {
     try {
       const result = await chrome.storage.local.get([
-        STORAGE_KEYS.PREFERENCES,
-        STORAGE_KEYS.PREMIUM,
-        STORAGE_KEYS.USAGE,
+        STORAGE_KEYS.PREFERENCES
       ]);
       prefs = { ...DEFAULT_PREFS, ...(result[STORAGE_KEYS.PREFERENCES] || {}) };
-      isPremium = result[STORAGE_KEYS.PREMIUM] === true;
-
-      const rawUsage = result[STORAGE_KEYS.USAGE] || { skipCount: 0 };
-      usageState = {
-        limitReached: !isPremium && (rawUsage.skipCount || 0) >= LIMITS.FREE_SKIPS_PER_MONTH,
-        skipCount: rawUsage.skipCount || 0,
-        maxSkips: LIMITS.FREE_SKIPS_PER_MONTH,
-        isPremium,
-      };
     } catch (err) {
-      console.warn('[StreamShield] Failed to load preferences from storage:', err);
-    }
-
-    try {
-      const limitInfo = await sendMsg(MSG.CHECK_USAGE);
-      if (limitInfo) {
-        usageState = limitInfo;
-      }
-    } catch (err) {
-      console.warn('[StreamShield] SW check usage offline (using cached storage state):', err.message);
+      console.warn('[SkipLazier] Failed to load preferences from storage:', err);
     }
   }
 
@@ -423,19 +310,6 @@
     if (changes[STORAGE_KEYS.PREFERENCES]) {
       prefs = { ...DEFAULT_PREFS, ...(changes[STORAGE_KEYS.PREFERENCES].newValue || {}) };
       renderTimelineMarkers();
-    }
-
-    if (changes[STORAGE_KEYS.PREMIUM]) {
-      isPremium = changes[STORAGE_KEYS.PREMIUM].newValue === true;
-      renderTimelineMarkers();
-    }
-
-    if (changes[STORAGE_KEYS.USAGE]) {
-      const usage = changes[STORAGE_KEYS.USAGE].newValue;
-      if (usage) {
-        usageState.skipCount = usage.skipCount;
-        usageState.limitReached = !isPremium && usage.skipCount >= LIMITS.FREE_SKIPS_PER_MONTH;
-      }
     }
 
     if (changes[STORAGE_KEYS.AI_MAPS] || changes[STORAGE_KEYS.CUSTOM_MAPS]) {
@@ -472,13 +346,21 @@
     }
 
     try {
-      const videoTitle = (document.querySelector('h1.ytd-watch-metadata')?.textContent || document.title || '')
-        .replace(/\s*-\s*YouTube$/i, '')
-        .trim();
+      let videoTitle = document.title;
+      if (adapter.titleSelector) {
+        const titleEl = document.querySelector(adapter.titleSelector);
+        if (titleEl) {
+          videoTitle = titleEl.textContent;
+        }
+      }
+      if (adapter.titleSuffix) {
+        videoTitle = videoTitle.replace(adapter.titleSuffix, '');
+      }
+      videoTitle = videoTitle.trim();
 
-      console.log(`[StreamShield] Fetching skip map for ${platform}:${currentVideoId} ("${videoTitle}")`);
+      console.log(`[SkipLazier] Fetching skip map for ${adapter.id}:${currentVideoId} ("${videoTitle}")`);
       const response = await sendMsg(MSG.GET_SKIP_MAP, {
-        platform,
+        platform: adapter.id,
         videoId: currentVideoId,
         title: videoTitle,
       });
@@ -487,22 +369,17 @@
       const skipMap = response?.skipMap || (response?.segments ? response : null);
       if (skipMap && skipMap.segments && Array.isArray(skipMap.segments)) {
         segments = skipMap.segments.slice().sort((a, b) => a.startTime - b.startTime);
-        console.log(`[StreamShield] Loaded ${segments.length} segment(s) for video ${currentVideoId}`);
+        console.log(`[SkipLazier] Loaded ${segments.length} segment(s) for video ${currentVideoId}`);
       } else {
         segments = [];
-        console.log(`[StreamShield] No skip map found for video ${currentVideoId}`);
-      }
-
-      // Check series episode limit (Task 14)
-      if (response?.episodeLimitReached && !isPremium) {
-        showLimitOverlay("You've used all free episodes for this series.");
+        console.log(`[SkipLazier] No skip map found for video ${currentVideoId}`);
       }
     } catch (err) {
       segments = [];
       fetchSkipMapRetryCount++;
 
       if (fetchSkipMapRetryCount <= 3) {
-        console.warn(`[StreamShield] Failed to fetch skip map (attempt ${fetchSkipMapRetryCount}/3):`, err.message);
+        console.warn(`[SkipLazier] Failed to fetch skip map (attempt ${fetchSkipMapRetryCount}/3):`, err.message);
         fetchSkipMapRetryTimer = setTimeout(() => {
           if (currentVideoId) {
             fetchSkipMap();
@@ -510,7 +387,7 @@
         }, 1500);
       } else {
         console.error(
-          '[StreamShield] Service worker is unreachable. If using Vivaldi/Brave/Chrome, ' +
+          '[SkipLazier] Service worker is unreachable. If using Vivaldi/Brave/Chrome, ' +
           'ensure you loaded the extension from "dist/chrome/" (NOT the project root folder) in chrome://extensions.'
         );
       }
@@ -519,7 +396,6 @@
     undoneSegments.clear();
     recentlySkipped.clear();
     revisitedSegments.clear();
-    dismissedLimitSegments.clear();
     lastSkipTime = -Infinity;
     renderTimelineMarkers();
   }
@@ -581,13 +457,6 @@
 
         if (recentlySkipped.has(i)) continue;
 
-        if (!isPremium && usageState.limitReached) {
-          if (!dismissedLimitSegments.has(i)) {
-            showLimitOverlay(i);
-          }
-          return;
-        }
-
         const isRevisitedOrUndone = undoneSegments.has(i) || revisitedSegments.has(i);
 
         // If skipMode is prompt OR segment was explicitly revisited/undone, ask user if they want to skip
@@ -606,11 +475,11 @@
         originalMuteState = activeVideo.muted;
         activeVideo.muted = true;
         isTempMuted = true;
-        console.log('[StreamShield] Temporarily muted audio during horror/gore segment');
+        console.log('[SkipLazier] Temporarily muted audio during horror/gore segment');
       } else if (!inHorrorSegment && isTempMuted) {
         activeVideo.muted = originalMuteState;
         isTempMuted = false;
-        console.log('[StreamShield] Restored original audio mute state');
+        console.log('[SkipLazier] Restored original audio mute state');
       }
     }
 
@@ -626,7 +495,7 @@
   function performSkip(segIndex, seg) {
     const startTime = seg.startTime;
 
-    console.log(`[StreamShield] Skipping segment [${seg.startTime}s - ${seg.endTime}s] (${seg.category}: ${seg.label || 'Filtered content'})`);
+    console.log(`[SkipLazier] Skipping segment [${seg.startTime}s - ${seg.endTime}s] (${seg.category}: ${seg.label || 'Filtered content'})`);
 
     lastProgrammaticSeekTime = Date.now();
     lastSkipTime = seg.endTime;
@@ -651,7 +520,7 @@
       if (undoneSegments.has(j) || revisitedSegments.has(j)) continue;
 
       if (targetTime >= nextSeg.startTime - 0.5 && targetTime < nextSeg.endTime) {
-        console.log(`[StreamShield] Chaining skip into close segment [${nextSeg.startTime}s - ${nextSeg.endTime}s] (${nextSeg.category})`);
+        console.log(`[SkipLazier] Chaining skip into close segment [${nextSeg.startTime}s - ${nextSeg.endTime}s] (${nextSeg.category})`);
         recentlySkipped.add(j);
         targetTime = nextSeg.endTime;
       }
@@ -665,14 +534,9 @@
     // Show toast notification
     showToast(seg, segIndex, skipDuration, startTime);
 
-    // Increment usage and record duration saved
-    sendMsg(MSG.INCREMENT_USAGE, { duration: skipDuration, category: seg.category }).then((response) => {
-      if (response && response.usage) {
-        usageState.skipCount = response.usage.skipCount || usageState.skipCount + 1;
-        usageState.limitReached = !isPremium && usageState.skipCount >= LIMITS.FREE_SKIPS_PER_MONTH;
-      }
-    }).catch((err) => {
-      console.warn('[StreamShield] Failed to increment usage:', err);
+    // Send analytics
+    sendMsg(MSG.INCREMENT_USAGE, { duration: skipDuration, category: seg.category }).catch((err) => {
+      console.warn('[SkipLazier] Failed to send skip metrics:', err);
     });
   }
 
@@ -683,13 +547,6 @@
 
   /**
    * Create a plain <div> with an attached Shadow DOM root.
-   *
-   * We intentionally avoid customElements.define() because Chrome content
-   * scripts run in an ISOLATED WORLD whose custom-element registry is
-   * separate from the page's registry.  Elements registered there are not
-   * recognised by the page renderer, so shadow DOM content never renders.
-   * Plain divs with manually-attached shadow roots work identically on
-   * every browser.
    *
    * @returns {HTMLDivElement} — a div with `.shadowRoot` already attached
    */
@@ -727,7 +584,7 @@
           position: absolute;
           bottom: 80px;
           right: 20px;
-          z-index: 2147483647;
+          z-index: 2147483644;
           font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji', 'Segoe UI Symbol', 'Noto Color Emoji', 'Twemoji', 'Android Emoji', 'EmojiSymbols';
           pointer-events: none;
         }
@@ -931,8 +788,6 @@
   // § 8.5 — PROMPT TO SKIP OVERLAY (Shadow DOM Custom Element)
   // =========================================================================
 
-  // streamshield-prompt: uses createShadowContainer() — see § 8
-
   let currentPrompt = null;
   let activePromptIndex = null;
 
@@ -956,7 +811,7 @@
           position: absolute;
           bottom: 90px;
           right: 20px;
-          z-index: 2147483647;
+          z-index: 2147483645;
           font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji', 'Segoe UI Symbol', 'Noto Color Emoji', 'Twemoji', 'Android Emoji', 'EmojiSymbols';
           pointer-events: none;
         }
@@ -1098,230 +953,17 @@
 
 
   // =========================================================================
-  // § 9 — LIMIT-REACHED OVERLAY
-  // =========================================================================
-
-  /** Reference to the limit overlay custom element */
-  let limitOverlay = null;
-  let activeLimitSegmentIndex = null;
-
-  /**
-   * Define the <streamshield-limit> custom element for the paywall overlay.
-   */
-  // streamshield-limit: uses createShadowContainer() — see § 8
-
-  /**
-   * Show the "limit reached" overlay centered on the video player.
-   * Displays an upgrade CTA and a dismiss link.
-   */
-  function showLimitOverlay(reasonOrSegIndex) {
-    let reasonText = null;
-    if (typeof reasonOrSegIndex === 'number') {
-      activeLimitSegmentIndex = reasonOrSegIndex;
-    } else if (typeof reasonOrSegIndex === 'string') {
-      reasonText = reasonOrSegIndex;
-    }
-
-    // Don't show if already visible
-    if (limitOverlay && limitOverlay.isConnected) return;
-
-    const titleText = reasonText || `You've used all ${LIMITS.FREE_SKIPS_PER_MONTH} free skips this month`;
-    const themeColors = getThemeColors();
-
-    const overlay = createShadowContainer();
-    overlay.style.pointerEvents = 'none';
-
-    overlay.shadowRoot.innerHTML = `
-      <style>
-        :host {
-          position: absolute;
-          inset: 0;
-          z-index: 2147483647;
-          font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji', 'Segoe UI Symbol', 'Noto Color Emoji', 'Twemoji', 'Android Emoji', 'EmojiSymbols';
-        }
-
-        .ss-limit-backdrop {
-          position: absolute;
-          inset: 0;
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          background: rgba(0, 0, 0, 0.72);
-          backdrop-filter: blur(6px);
-          -webkit-backdrop-filter: blur(6px);
-          animation: ss-overlay-in 0.3s ease forwards;
-        }
-
-        .ss-limit-card {
-          pointer-events: auto;
-          text-align: center;
-          padding: 40px 48px;
-          max-width: 400px;
-          background: ${themeColors.bgCard};
-          backdrop-filter: blur(24px);
-          -webkit-backdrop-filter: blur(24px);
-          border: 1px solid ${themeColors.accent}44;
-          border-radius: 20px;
-          box-shadow: 0 24px 64px rgba(0, 0, 0, 0.6), 0 0 24px ${themeColors.accent}22;
-          color: ${themeColors.textPrimary};
-        }
-
-        .ss-limit-icon {
-          font-size: 48px;
-          margin-bottom: 16px;
-        }
-
-        .ss-limit-title {
-          font-size: 20px;
-          font-weight: 700;
-          color: ${themeColors.textPrimary};
-          margin: 0 0 8px;
-          line-height: 1.3;
-        }
-
-        .ss-limit-subtitle {
-          font-size: 14px;
-          color: rgba(240, 240, 245, 0.6);
-          margin: 0 0 28px;
-          line-height: 1.5;
-        }
-
-        .ss-limit-cta {
-          display: inline-flex;
-          align-items: center;
-          justify-content: center;
-          padding: 14px 36px;
-          border: none;
-          border-radius: 12px;
-          background: linear-gradient(135deg, ${themeColors.buttonBg}, ${themeColors.accentHover});
-          color: ${themeColors.buttonText};
-          font-size: 15px;
-          font-weight: 600;
-          cursor: pointer;
-          transition: transform 0.15s ease, box-shadow 0.2s ease, filter 0.15s ease;
-          font-family: inherit;
-          box-shadow: 0 4px 20px ${themeColors.accent}66;
-        }
-
-        .ss-limit-cta:hover {
-          transform: translateY(-1px) scale(1.02);
-          filter: brightness(1.15);
-          box-shadow: 0 6px 28px ${themeColors.accent}88;
-        }
-
-        .ss-limit-cta:active {
-          transform: scale(0.98);
-        }
-
-        .ss-limit-dismiss {
-          display: block;
-          margin-top: 18px;
-          padding: 8px;
-          background: none;
-          border: none;
-          color: rgba(240, 240, 245, 0.5);
-          font-size: 13px;
-          cursor: pointer;
-          text-decoration: underline;
-          text-underline-offset: 3px;
-          transition: color 0.2s ease;
-          font-family: inherit;
-        }
-
-        .ss-limit-dismiss:hover {
-          color: rgba(240, 240, 245, 0.8);
-        }
-
-        @keyframes ss-overlay-in {
-          from {
-            opacity: 0;
-          }
-          to {
-            opacity: 1;
-          }
-        }
-      </style>
-
-      <div class="ss-limit-backdrop">
-        <div class="ss-limit-card">
-          <div class="ss-limit-icon">
-            <svg viewBox="0 0 24 24" width="48" height="48" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color: ${themeColors.accent};"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-          </div>
-          <h2 class="ss-limit-title">${escapeHTML(titleText)}</h2>
-          <p class="ss-limit-subtitle">
-            Upgrade to StreamShield Premium for unlimited skips, all categories,
-            and early access to new features.
-          </p>
-          <button class="ss-limit-cta" type="button">Upgrade to Premium</button>
-          <button class="ss-limit-dismiss" type="button">Continue without skipping</button>
-        </div>
-      </div>
-    `;
-
-    // Wire up dismiss
-    const dismissBtn = overlay.shadowRoot.querySelector('.ss-limit-dismiss');
-    dismissBtn.addEventListener('click', () => {
-      if (activeLimitSegmentIndex !== null) {
-        dismissedLimitSegments.add(activeLimitSegmentIndex);
-      }
-      dismissLimitOverlay();
-    });
-
-    // Wire up CTA (for now, just opens the popup — in production this would
-    // navigate to a Stripe checkout or similar)
-    const ctaBtn = overlay.shadowRoot.querySelector('.ss-limit-cta');
-    ctaBtn.addEventListener('click', () => {
-      // Send message to service worker to open premium page
-      sendMsg(MSG.OPEN_PREMIUM).catch(() => {});
-      dismissLimitOverlay();
-    });
-
-    // Insert into video container
-    const container = findVideoContainer();
-    if (container) {
-      const pos = getComputedStyle(container).position;
-      if (pos === 'static') {
-        container.style.position = 'relative';
-      }
-      container.appendChild(overlay);
-    } else {
-      overlay.style.position = 'fixed';
-      document.body.appendChild(overlay);
-    }
-
-    limitOverlay = overlay;
-  }
-
-  /**
-   * Remove the limit-reached overlay from the DOM.
-   */
-  function dismissLimitOverlay() {
-    if (limitOverlay) {
-      limitOverlay.remove();
-      limitOverlay = null;
-    }
-    activeLimitSegmentIndex = null;
-  }
-
-  // =========================================================================
   // § 10 — VIDEO ELEMENT DISCOVERY & CONTAINER HELPERS
   // =========================================================================
 
   /**
-   * Find the "main" video element on the page.
-   * On YouTube, the primary player is usually #movie_player video.
-   * On Netflix, it's the largest playing <video>.
+   * Find the "main" video element on the page based on adapter configuration.
    * @returns {HTMLVideoElement|null}
    */
   function findMainVideo() {
-    if (platform === 'youtube') {
-      const ytVideo = document.querySelector('#movie_player video, video.html5-main-video');
-      if (ytVideo) return ytVideo;
-    }
-
-    if (platform === 'netflix') {
-      const netflixVideo = document.querySelector('.watch-video--player-view video, .NFPlayer video, [data-uia="player"] video');
-      if (netflixVideo) return netflixVideo;
+    if (adapter.videoSelectors.length > 0) {
+      const selected = document.querySelector(adapter.videoSelectors.join(', '));
+      if (selected && selected.tagName === 'VIDEO') return selected;
     }
 
     /** @type {NodeListOf<HTMLVideoElement>} */
@@ -1356,32 +998,15 @@
   function findVideoContainer() {
     if (!activeVideo) return null;
 
-    if (platform === 'youtube') {
-      // YouTube's player container
-      return (
-        document.querySelector('#movie_player') ||
-        document.querySelector('.html5-video-player') ||
-        activeVideo.closest('.html5-video-container') ||
-        activeVideo.parentElement
-      );
-    }
-
-    if (platform === 'netflix') {
-      // Netflix's player container
-      return (
-        activeVideo.closest('.watch-video--player-view') ||
-        activeVideo.closest('.NFPlayer') ||
-        activeVideo.closest('[data-uia="player"]') ||
-        activeVideo.parentElement
-      );
+    if (adapter.containerSelectors.length > 0) {
+      for (const selector of adapter.containerSelectors) {
+        const container = activeVideo.closest(selector) || document.querySelector(selector);
+        if (container) return container;
+      }
     }
 
     return activeVideo.parentElement;
   }
-
-  // =========================================================================
-  // § 11 — VIDEO EVENT LISTENERS
-  // =========================================================================
 
   // =========================================================================
   // § 11 — VIDEO EVENT LISTENERS & BACKGROUND WORK
@@ -1435,6 +1060,8 @@
    * evaluates skip instantly without waiting for rAF tick.
    */
   function onVideoSeeked() {
+    if (!activeVideo) return;
+    
     if (Date.now() - lastProgrammaticSeekTime > 600) {
       // Manual scrub or fast-forward
       const ct = activeVideo.currentTime;
@@ -1445,14 +1072,6 @@
         if (s && ct < s.endTime - 0.5) {
           recentlySkipped.delete(segIdx);
           revisitedSegments.add(segIdx);
-        }
-      }
-
-      // Clean up dismissedLimitSegments for segments that the user scrubbed out of
-      for (const segIdx of Array.from(dismissedLimitSegments)) {
-        const s = segments[segIdx];
-        if (s && (ct < s.startTime - 2 || ct > s.endTime + 2)) {
-          dismissedLimitSegments.delete(segIdx);
         }
       }
 
@@ -1473,7 +1092,7 @@
   /**
    * Background Playback Support:
    * HTML5 <video> timeupdate fires natively at ~4Hz even in background/unfocused tabs,
-   * ensuring StreamShield works seamlessly when playback happens behind active windows!
+   * ensuring SkipLazier works seamlessly when playback happens behind active windows!
    */
   function onVideoTimeUpdate() {
     if (prefs.enabled && activeVideo && !activeVideo.paused) {
@@ -1495,31 +1114,15 @@
   // § 11.5 — VISUAL TIMELINE MARKERS OVERLAY
   // =========================================================================
 
-  // streamshield-markers: uses createShadowContainer() — see § 8
-
   let timelineMarkersEl = null;
 
   /**
    * Find platform timeline scrubber container element.
    */
   function findScrubberBar() {
-    if (platform === 'youtube') {
-      return (
-        document.querySelector('.ytp-progress-bar') ||
-        document.querySelector('.html5-progress-bar') ||
-        document.querySelector('.ytp-progress-bar-container')
-      );
+    if (adapter.scrubberSelectors.length > 0) {
+      return document.querySelector(adapter.scrubberSelectors.join(', '));
     }
-
-    if (platform === 'netflix') {
-      return (
-        document.querySelector('.scrubber-bar-container') ||
-        document.querySelector('[data-uia="timeline"]') ||
-        document.querySelector('.nf-player-progress-bar') ||
-        document.querySelector('.timeline-bar')
-      );
-    }
-
     return null;
   }
 
@@ -1649,8 +1252,6 @@
 
   /**
    * Start observing the DOM for <video> element insertions.
-   * Required because both Netflix and YouTube are SPAs that inject
-   * video elements dynamically.
    */
   let isObserverRafPending = false;
 
@@ -1692,15 +1293,14 @@
       detachVideoListeners();
       stopSkipEngine();
       dismissToast();
-      dismissLimitOverlay();
     }
 
     activeVideo = video;
     attachVideoListeners();
-    console.log('[StreamShield] Attached to main video element');
+    console.log('[SkipLazier] Attached to main video element');
 
     // Extract video ID
-    const videoId = extractVideoId(platform);
+    const videoId = extractVideoId(adapter);
     if (videoId && videoId !== currentVideoId) {
       currentVideoId = videoId;
       await fetchSkipMap();
@@ -1709,56 +1309,58 @@
     startSkipEngine();
 
     // Notify service worker that content script is active
-    sendMsg(MSG.CONTENT_READY, { platform, videoId: currentVideoId }).catch(() => {});
+    sendMsg(MSG.CONTENT_READY, { platform: adapter.id, videoId: currentVideoId }).catch(() => {});
   }
 
   // =========================================================================
   // § 13 — SPA NAVIGATION HANDLING
   // =========================================================================
 
-  /**
-   * YouTube fires a custom event when navigation completes.
-   */
-  function setupYouTubeNavigationListener() {
-    document.addEventListener('yt-navigate-finish', () => {
-      handleNavigationChange();
-    });
+  /** URL polling interval handle */
+  let pollingIntervalId = null;
 
-    // Also listen for popstate (back/forward buttons)
-    window.addEventListener('popstate', () => {
-      handleNavigationChange();
-    });
-  }
-
-  /**
-   * Netflix doesn't fire a clean navigation event.
-   * We poll for URL changes.
-   */
-  /** Netflix URL polling interval handle */
-  let netflixIntervalId = null;
-
-  function setupNetflixNavigationListener() {
-    if (netflixIntervalId !== null) {
-      clearInterval(netflixIntervalId);
+  function setupNavigationListeners() {
+    // Listen for custom SPA events defined by the adapter
+    if (adapter.spaEvents && adapter.spaEvents.length > 0) {
+      for (const eventName of adapter.spaEvents) {
+        document.addEventListener(eventName, () => {
+          handleNavigationChange();
+        });
+      }
     }
 
-    netflixIntervalId = setInterval(() => {
-      if (window.location.href !== lastUrl) {
-        lastUrl = window.location.href;
-        handleNavigationChange();
-      }
-    }, 1000);
-
-    // Also listen for popstate
+    // Standard history API and popstate listeners
     window.addEventListener('popstate', () => {
       handleNavigationChange();
     });
+    
+    // Monkey-patch pushState/replaceState to detect SPA navigations
+    const originalPushState = history.pushState;
+    history.pushState = function() {
+      originalPushState.apply(this, arguments);
+      handleNavigationChange();
+    };
+    
+    const originalReplaceState = history.replaceState;
+    history.replaceState = function() {
+      originalReplaceState.apply(this, arguments);
+      handleNavigationChange();
+    };
+
+    // Polling fallback if adapter requires it
+    if (adapter.usePollNavigation) {
+      pollingIntervalId = setInterval(() => {
+        if (window.location.href !== lastUrl) {
+          handleNavigationChange();
+        }
+      }, 1000);
+    }
   }
 
-  function clearNetflixNavigationListener() {
-    if (netflixIntervalId !== null) {
-      clearInterval(netflixIntervalId);
-      netflixIntervalId = null;
+  function clearNavigationListeners() {
+    if (pollingIntervalId !== null) {
+      clearInterval(pollingIntervalId);
+      pollingIntervalId = null;
     }
   }
 
@@ -1767,23 +1369,24 @@
    * Re-extracts the video ID and fetches a new skip map if it changed.
    */
   async function handleNavigationChange() {
+    if (window.location.href === lastUrl) return;
     lastUrl = window.location.href;
 
-    const newVideoId = extractVideoId(platform);
+    const newVideoId = extractVideoId(adapter);
 
     if (newVideoId !== currentVideoId) {
       // New video — reset state
       stopSkipEngine();
       dismissToast();
-      dismissLimitOverlay();
+      dismissPromptOverlay();
 
       currentVideoId = newVideoId;
 
       if (currentVideoId) {
         await fetchSkipMap();
 
-        // Video element may still be the same DOM node (YouTube reuses it)
-        // or it may be swapped (Netflix)
+        // Video element may still be the same DOM node
+        // or it may be swapped
         const video = findMainVideo();
         if (video) {
           if (video !== activeVideo) {
@@ -1811,26 +1414,22 @@
    * Main entry point. Runs once when the content script is injected.
    */
   async function init() {
-    console.log(`[StreamShield] Content script initialized on platform: ${platform}`);
+    console.log(`[SkipLazier] Content script initialized on adapter: ${adapter.id}`);
 
-    // Load prefs and usage
-    await loadPreferencesAndUsage();
+    // Load prefs
+    await loadPreferences();
 
     // Set up DOM observer for <video> elements
     startDOMObserver();
 
     // Set up SPA navigation listeners
-    if (platform === 'youtube') {
-      setupYouTubeNavigationListener();
-    } else if (platform === 'netflix') {
-      setupNetflixNavigationListener();
-    }
+    setupNavigationListeners();
 
-    // Try to extract video ID immediately (page may already be on /watch)
-    const videoId = extractVideoId(platform);
+    // Try to extract video ID immediately (page may already be on a watch URL)
+    const videoId = extractVideoId(adapter);
     if (videoId) {
       currentVideoId = videoId;
-      console.log(`[StreamShield] Detected initial video ID: ${videoId}`);
+      console.log(`[SkipLazier] Detected initial video ID: ${videoId}`);
       await fetchSkipMap();
     }
   }
@@ -1840,15 +1439,20 @@
   // =========================================================================
 
   /**
-   * Tear down all StreamShield state. Called when the extension is
+   * Tear down all SkipLazier state. Called when the extension is
    * reloaded/updated (context invalidated) or the page unloads.
    */
   function cleanup() {
     stopSkipEngine();
     dismissToast();
     dismissPromptOverlay();
-    dismissLimitOverlay();
     removeTimelineMarkers();
+
+    // Restore muted state if we had temp-muted BEFORE detaching
+    if (isTempMuted && activeVideo) {
+      activeVideo.muted = originalMuteState;
+      isTempMuted = false;
+    }
 
     if (activeVideo) {
       detachVideoListeners();
@@ -1860,15 +1464,9 @@
       domObserver = null;
     }
 
-    clearNetflixNavigationListener();
+    clearNavigationListeners();
 
-    // Restore muted state if we had temp-muted
-    if (isTempMuted && activeVideo) {
-      activeVideo.muted = originalMuteState;
-      isTempMuted = false;
-    }
-
-    console.log('[StreamShield] Cleanup complete');
+    console.log('[SkipLazier] Cleanup complete');
   }
 
   // Detect extension context invalidation (extension reload/update)
@@ -1877,7 +1475,7 @@
     if (!chrome.runtime?.id) {
       clearInterval(contextCheckInterval);
       cleanup();
-      console.warn('[StreamShield] Extension context invalidated — cleaned up');
+      console.warn('[SkipLazier] Extension context invalidated — cleaned up');
     }
   }, 5000);
 

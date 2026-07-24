@@ -7,7 +7,7 @@
       {
         "startTime": 0,
         "endTime": 5,
-        "category": "filler",
+        "category": "intro",
         "label": "Intro padding before the music starts"
       },
       {
@@ -37,10 +37,16 @@
     "title": "Demo: Horror Movie Review",
     "segments": [
       {
-        "startTime": 10,
-        "endTime": 25,
-        "category": "filler",
-        "label": "Long sponsor segment"
+        "startTime": 0,
+        "endTime": 15,
+        "category": "intro",
+        "label": "Channel intro and logo animation"
+      },
+      {
+        "startTime": 15,
+        "endTime": 30,
+        "category": "sponsor",
+        "label": "Sponsor segment — NordVPN ad read"
       },
       {
         "startTime": 60,
@@ -63,7 +69,7 @@
       {
         "startTime": 300,
         "endTime": 320,
-        "category": "filler",
+        "category": "outro",
         "label": "Outro and channel promotions"
       }
     ]
@@ -76,10 +82,16 @@
     "episode": 1,
     "segments": [
       {
-        "startTime": 120,
-        "endTime": 185,
-        "category": "filler",
-        "label": "Extended high school hallway scene with no plot advancement"
+        "startTime": 0,
+        "endTime": 65,
+        "category": "recap",
+        "label": "Previously on Stranger Things recap"
+      },
+      {
+        "startTime": 65,
+        "endTime": 120,
+        "category": "intro",
+        "label": "Opening credits and title sequence"
       },
       {
         "startTime": 340,
@@ -115,10 +127,16 @@
     "episode": 2,
     "segments": [
       {
+        "startTime": 0,
+        "endTime": 90,
+        "category": "recap",
+        "label": "Previously on — recap of S4E1"
+      },
+      {
         "startTime": 90,
         "endTime": 150,
-        "category": "filler",
-        "label": "Recap of previous episode events"
+        "category": "intro",
+        "label": "Opening title sequence"
       },
       {
         "startTime": 500,
@@ -141,6 +159,12 @@
     "seriesId": "the-witcher",
     "episode": 1,
     "segments": [
+      {
+        "startTime": 0,
+        "endTime": 45,
+        "category": "intro",
+        "label": "Opening credits — Toss a Coin theme"
+      },
       {
         "startTime": 60,
         "endTime": 95,
@@ -168,8 +192,8 @@
       {
         "startTime": 2400,
         "endTime": 2440,
-        "category": "filler",
-        "label": "Extended horse riding transition"
+        "category": "outro",
+        "label": "End credits sequence"
       }
     ]
   }

@@ -1,23 +1,20 @@
 /**
- * StreamShield — Background Service Worker (MV3)
+ * SkipLazier — Background Service Worker (MV3)
  *
  * Handles all extension messaging, skip-map lookups, usage tracking,
  * and lifecycle events. Follows MV3 service-worker best practices:
  *   • All event listeners registered synchronously at the top level
  *   • No persistent global state — chrome.storage for anything durable
- *   • fetch() to load bundled JSON (SW has no DOM)
+ *   • ES module imports to load bundled JSON (SW has no DOM)
  *   • IIFE + return true pattern for async message handlers
  */
 
-import { MSG, STORAGE_KEYS, LIMITS, PLATFORMS, CATEGORY_IDS } from '../shared/constants.js';
+import { MSG, STORAGE_KEYS, LIMITS, CATEGORY_IDS } from '../shared/constants.js';
 import {
   getPreferences,
   setPreferences,
   getUsage,
   incrementUsage,
-  isPremium,
-  checkSkipLimit,
-  trackEpisode,
   getTimeSaved,
   recordTimeSaved,
   getCustomSkipMaps,
@@ -28,6 +25,12 @@ import {
   saveAIMap,
   deleteAIMap,
   deleteAISegment,
+  checkAILimit,
+  incrementAIScanUsage,
+  importMaps,
+  exportMaps,
+  getImportedMaps,
+  migrateFromLegacyStorage,
   DEFAULT_PREFS,
   browserAPI,
 } from '../shared/storage-utils.js';
@@ -48,34 +51,42 @@ function loadSkipMaps() {
 }
 
 /**
- * Deduplicate and merge overlapping segments with identical category.
- * @param {Array<Object>} segments - Sorted by startTime
+ * Deduplicate and merge overlapping segments, per category.
+ * @param {Array<Object>} segments
  * @returns {Array<Object>}
  */
 function deduplicateSegments(segments) {
   if (!segments || segments.length <= 1) return segments || [];
 
-  const deduplicated = [];
-
+  const grouped = {};
   for (const seg of segments) {
-    if (deduplicated.length === 0) {
-      deduplicated.push({ ...seg });
-      continue;
-    }
-
-    const prev = deduplicated[deduplicated.length - 1];
-
-    if (prev.category === seg.category && seg.startTime <= prev.endTime) {
-      prev.endTime = Math.max(prev.endTime, seg.endTime);
-      if (seg.label && seg.label !== prev.label) {
-        prev.label = prev.label ? `${prev.label} / ${seg.label}` : seg.label;
-      }
-    } else {
-      deduplicated.push({ ...seg });
-    }
+    if (!grouped[seg.category]) grouped[seg.category] = [];
+    grouped[seg.category].push({ ...seg });
   }
 
-  return deduplicated;
+  const deduplicated = [];
+
+  for (const cat in grouped) {
+    const catSegs = grouped[cat].sort((a, b) => a.startTime - b.startTime);
+    let current = null;
+
+    for (const seg of catSegs) {
+      if (!current) {
+        current = { ...seg };
+      } else if (seg.startTime <= current.endTime) {
+        current.endTime = Math.max(current.endTime, seg.endTime);
+        if (seg.label && seg.label !== current.label && !current.label?.includes(seg.label)) {
+          current.label = current.label ? `${current.label} / ${seg.label}` : seg.label;
+        }
+      } else {
+        deduplicated.push(current);
+        current = { ...seg };
+      }
+    }
+    if (current) deduplicated.push(current);
+  }
+
+  return deduplicated.sort((a, b) => a.startTime - b.startTime);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -159,8 +170,9 @@ async function testAIKey(apiKey, provider = 'gemini', model = 'gemini-2.5-flash'
     }
 
     if (provider === 'openai' || provider === 'local') {
+      const customEndpointFixed = (customEndpoint || '').replace(/\/+$/, '');
       const baseUrl = provider === 'local'
-        ? (customEndpoint.replace(/\/+$/, '') + (customEndpoint.endsWith('/chat/completions') ? '' : '/chat/completions'))
+        ? (customEndpointFixed.endsWith('/chat/completions') ? customEndpointFixed : customEndpointFixed + '/chat/completions')
         : 'https://api.openai.com/v1/chat/completions';
 
       const headers = { 'Content-Type': 'application/json' };
@@ -201,34 +213,36 @@ async function analyzeVideoWithAI(platform, videoId, videoTitle = '') {
     throw new Error('AI API Key is missing. Configure it in Extension Popup -> Settings.');
   }
 
-  const systemPrompt = `You are StreamShield AI, a high-precision video content analysis engine.
+  const systemPrompt = `You are SkipLazier AI, a high-precision video content analysis engine.
 Your task is to identify exact timestamp intervals (in seconds) for sensitive or skippable content categories in the provided video.
 
-Target categories to evaluate: [filler, gore, horror, nsfw].
+Target categories to evaluate: [filler, intro, outro, recap, sponsor, gore, horror, nsfw].
 
 CATEGORY DEFINITIONS:
-- "filler": Show intros, channel intros, outros, sponsor plugs, subscribe reminders, pre-song spoken dialogue/skits, post-song outros/credits, host monologues/presenter introductions between sketches, curtain transitions, or non-narrative padding.
-- "gore": Graphic violence, blood, dismemberment, open wounds, body horror, visual comedy gore.
-- "horror": Sudden loud audio/visual jumpscares, screamers, terrifying creature pop-ups, intense horror climaxes.
-- "nsfw": Nudity, explicit sexual scenes, adult humor, intimate adult encounters.
+- "filler": Boring dialogues, slow pacing, scenes that don't advance the plot, non-narrative padding, host monologues.
+- "intro": Opening credits, theme songs, title sequences, channel intros.
+- "outro": End credits, post-credit scenes, closing sequences.
+- "recap": "Previously on..." recaps and episode summaries.
+- "sponsor": Sponsored segments, ad reads, product placements, subscribe reminders.
+- "gore": Graphic violence, blood, dismemberment, open wounds, body horror.
+- "horror": Sudden loud audio/visual jumpscares, screamers, terrifying creature pop-ups, intense tension peaks.
+- "nsfw": Nudity, explicit sexual scenes, adult humor, highly intimate or explicit scenes.
 
 GENERIC FORMAT GUIDELINES:
-
 1. MUSIC VIDEOS & SONGS:
-- Music videos and comedy songs often contain pre-song spoken intro skits (~0s to ~30s) and post-song credit outros -> mark as "filler".
-- Explicit adult themes or suggestive scenes -> mark as "nsfw" or "gore".
-
+- Pre-song skits (~0s to ~30s) -> mark as "intro" or "filler".
+- Post-song credits -> mark as "outro".
 2. FEATURE-LENGTH CINEMA FILMS:
-- Continuous narrative feature films generally do NOT contain YouTube-style sponsor plugs or host monologues in the middle of the story.
-- Identify ONLY Opening Studio Logos & Title Credits (~0s to ~120s) and End Credits (~last 2-5 minutes) as "filler".
-- If a movie has no skippable mid-story content, do NOT invent fake mid-movie filler segments!
-
+- Identify Opening Studio Logos & Title Credits (~0s to ~120s) -> "intro".
+- End Credits (~last 2-5 minutes) -> "outro".
+- Do NOT invent fake mid-movie filler segments.
 3. MULTI-SKETCH SHOWS & TV VARIETY EPISODES:
-- Full-length TV episodes, variety programs, and sketch comedy shows contain MULTIPLE skippable filler intervals across their timeline.
-- Identify opening theme intros, host presenter introductions between sketches, sponsor ads, and closing credit roll.
+- Opening theme intros -> "intro".
+- Sponsor ads -> "sponsor".
+- Closing credit roll -> "outro".
 
 CRITICAL PRECISION RULES:
-1. REASONABLE ESTIMATION: Analyze the video title and general content format to estimate timestamp intervals for intros, outros, NSFW scenes, and filler dialogue.
+1. REASONABLE ESTIMATION: Analyze the video title and general content format to estimate timestamp intervals.
 2. DO NOT SKIP CORE NARRATIVE UNLESS REQUESTED: Ensure category labels clearly describe the segment.
 3. VALID TIMESTAMPS:
    - startTime must be >= 0.
@@ -242,14 +256,14 @@ Return ONLY valid JSON matching this structure:
     {
       "startTime": 0,
       "endTime": 22,
-      "category": "filler",
+      "category": "intro",
       "label": "Opening Intro & Title Credits"
     },
     {
       "startTime": 920,
       "endTime": 1040,
-      "category": "filler",
-      "label": "Host Presenter Introduction"
+      "category": "sponsor",
+      "label": "Ad Read"
     }
   ]
 }
@@ -259,7 +273,7 @@ If no matching content: {"segments": []}`;
 Video ID: ${videoId}
 Video Title: "${videoTitle || videoId}"
 
-Analyze this video and provide exact skip segments for ALL skippable categories: [filler, gore, horror, nsfw].
+Analyze this video and provide exact skip segments for ALL skippable categories: [filler, intro, outro, recap, sponsor, gore, horror, nsfw].
 If there is no content to skip, return {"segments": []}.`;
 
   let responseText = '';
@@ -342,9 +356,9 @@ If there is no content to skip, return {"segments": []}.`;
     responseText = data.content?.[0]?.text || '{}';
   } else if (provider === 'openai' || provider === 'local') {
     const model = provider === 'local' ? (aiSettings.customModel || 'llama3.2') : (aiSettings.model || 'gpt-4o-mini');
-    const customEndpoint = aiSettings.customEndpoint || 'http://localhost:11434/v1';
+    const customEndpointFixed = (aiSettings.customEndpoint || '').replace(/\/+$/, '');
     const baseUrl = provider === 'local'
-      ? (customEndpoint.replace(/\/+$/, '') + (customEndpoint.endsWith('/chat/completions') ? '' : '/chat/completions'))
+      ? (customEndpointFixed.endsWith('/chat/completions') ? customEndpointFixed : customEndpointFixed + '/chat/completions')
       : 'https://api.openai.com/v1/chat/completions';
 
     const headers = { 'Content-Type': 'application/json' };
@@ -373,11 +387,10 @@ If there is no content to skip, return {"segments": []}.`;
 
   let parsed = {};
   try {
-    // Strip markdown codeblocks if AI wrapped response in ```json ... ```
     const cleanedText = responseText.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
     parsed = JSON.parse(cleanedText);
   } catch (e) {
-    console.error('[StreamShield] AI JSON parse error:', responseText);
+    console.error('[SkipLazier] AI JSON parse error:', responseText);
     throw new Error('AI returned invalid JSON formatting.');
   }
 
@@ -406,9 +419,31 @@ If there is no content to skip, return {"segments": []}.`;
   };
 
   await saveAIMap(platform, videoId, entry);
-  console.log(`[StreamShield] AI analysis completed for ${platform}:${videoId} via [${provider.toUpperCase()}] — generated ${validSegments.length} segment(s)`);
+  console.log(`[SkipLazier] AI analysis completed for ${platform}:${videoId} via [${provider.toUpperCase()}] — generated ${validSegments.length} segment(s)`);
 
   return entry;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Badge Management
+// ─────────────────────────────────────────────────────────────────────────────
+
+const BADGE_COLOR = '#8B8FE8';
+
+/**
+ * Set the badge for a specific tab to show active segment count.
+ * @param {number} tabId
+ * @param {number} count
+ */
+async function setTabBadge(tabId, count) {
+  if (!tabId) return;
+  try {
+    const text = (count && count > 0) ? String(count) : '';
+    await chrome.action.setBadgeText({ text, tabId });
+    await chrome.action.setBadgeBackgroundColor({ color: BADGE_COLOR, tabId });
+  } catch (err) {
+    console.warn('[SkipLazier] Badge error:', err);
+  }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -416,309 +451,167 @@ If there is no content to skip, return {"segments": []}.`;
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
- * Look up a skip map for a given platform + videoId and optionally enforce
- * episode limits for series content. Merges static bundled maps, custom user maps, and AI maps.
+ * Look up a skip map for a given platform + videoId.
+ * Merges static bundled maps, imported maps, custom user maps, and AI maps.
  *
  * @param {string} platform — e.g. "youtube", "netflix"
  * @param {string} videoId  — platform-specific video identifier
- * @returns {Promise<{skipMap: object|null, episodeLimitReached: boolean}>}
+ * @param {string} videoTitle
+ * @param {number} tabId
+ * @returns {Promise<{skipMap: object|null}>}
  */
-async function handleGetSkipMap(platform, videoId, videoTitle = '') {
+async function handleGetSkipMap(platform, videoId, videoTitle = '', tabId) {
   const maps = loadSkipMaps();
+  const importedMaps = await getImportedMaps();
   const customMaps = await getCustomSkipMaps();
   const aiMaps = await getAIMaps();
 
   const key = `${platform}:${videoId}`;
   const staticEntry = maps[key] ?? null;
+  const importedEntry = importedMaps[key] ?? null;
   const customEntry = customMaps[key] ?? null;
   let aiEntry = aiMaps[key] ?? null;
 
-  // If no map exists yet, and AI skipping + autoAnalyze is enabled with an API key, trigger AI analysis
-  if (!staticEntry && !customEntry && !aiEntry) {
+  if (!staticEntry && !importedEntry && !customEntry && !aiEntry) {
     const aiSettings = await getAISettings();
     if (aiSettings.enabled && aiSettings.apiKey && aiSettings.autoAnalyze) {
-      try {
-        console.log(`[StreamShield] Auto-triggering AI skip map generation for ${key} ("${videoTitle}")`);
-        aiEntry = await analyzeVideoWithAI(platform, videoId, videoTitle);
-      } catch (err) {
-        console.warn(`[StreamShield] Auto AI analysis failed for ${key}:`, err.message);
+      const limitInfo = await checkAILimit();
+      if (!limitInfo.aiLimitReached) {
+        try {
+          console.log(`[SkipLazier] Auto-triggering AI skip map generation for ${key} ("${videoTitle}")`);
+          aiEntry = await analyzeVideoWithAI(platform, videoId, videoTitle);
+          await incrementAIScanUsage();
+        } catch (err) {
+          console.warn(`[SkipLazier] Auto AI analysis failed for ${key}:`, err.message);
+        }
+      } else {
+        console.log(`[SkipLazier] Auto AI analysis skipped for ${key}: scan limit reached`);
       }
     }
   }
 
-  // Combine static, custom, and AI segments
   let combinedEntry = null;
 
-  if (staticEntry || customEntry || aiEntry) {
-    const base = staticEntry || customEntry || aiEntry;
+  if (staticEntry || importedEntry || customEntry || aiEntry) {
+    const base = staticEntry || importedEntry || customEntry || aiEntry;
     const staticSegs = staticEntry?.segments || [];
+    const importedSegs = importedEntry?.segments || [];
     const customSegs = customEntry?.segments || [];
     const aiSegs = aiEntry?.segments || [];
 
-    const mergedSegments = [...staticSegs, ...customSegs, ...aiSegs].sort(
+    const mergedSegments = [...staticSegs, ...importedSegs, ...customSegs, ...aiSegs].sort(
       (a, b) => a.startTime - b.startTime
     );
 
-    // Deduplicate overlapping segments with identical category
     const deduplicated = deduplicateSegments(mergedSegments);
 
     combinedEntry = {
       ...base,
       segments: deduplicated,
     };
-  } else {
-    combinedEntry = null;
   }
 
-  let episodeLimitReached = false;
-
-  // If this is a series episode, track it and check the episode limit
-  if (combinedEntry?.seriesId && combinedEntry?.episode != null) {
-    const episodeResult = await trackEpisode(combinedEntry.seriesId, combinedEntry.episode);
-    episodeLimitReached = episodeResult.episodeLimitReached;
-
-    if (episodeLimitReached) {
-      console.log(
-        `[StreamShield] Episode limit reached for series "${combinedEntry.seriesId}" ` +
-        `(${episodeResult.watchedCount} watched)`
-      );
-    }
+  if (tabId) {
+    await setTabBadge(tabId, combinedEntry?.segments?.length || 0);
   }
 
-  return { skipMap: combinedEntry, episodeLimitReached };
-}
-
-/**
- * Check current usage stats against the free-tier limit.
- *
- * @returns {Promise<{limitReached: boolean, skipCount: number, maxSkips: number, isPremium: boolean}>}
- */
-async function handleCheckUsage() {
-  const [limit, premium] = await Promise.all([
-    checkSkipLimit(),
-    isPremium(),
-  ]);
-
-  return {
-    limitReached: limit.limitReached,
-    skipCount: limit.skipCount,
-    maxSkips: limit.maxSkips,
-    isPremium: premium,
-  };
-}
-
-/**
- * Increment the skip counter, record time saved, and report back limit status.
- *
- * @param {number} [duration] — Seconds saved during skip
- * @param {string} [category] — Category skipped
- * @returns {Promise<{usage: {skipCount: number, monthKey: string}, limitReached: boolean}>}
- */
-async function handleIncrementUsage(duration = 0, category = '') {
-  const usage = await incrementUsage();
-  if (duration > 0) {
-    await recordTimeSaved(duration, category);
-  }
-
-  const premium = await isPremium();
-  const limitReached = !premium && usage.skipCount >= LIMITS.FREE_SKIPS_PER_MONTH;
-
-  if (limitReached) {
-    console.log(
-      `[StreamShield] Free-tier skip limit reached (${usage.skipCount}/${LIMITS.FREE_SKIPS_PER_MONTH})`
-    );
-  }
-
-  return { usage, limitReached };
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Badge Management
-// ─────────────────────────────────────────────────────────────────────────────
-
-/** StreamShield accent colour used for the action badge */
-const BADGE_COLOR = '#8B8FE8';
-
-/**
- * Update the extension badge to reflect the number of remaining skips
- * for the current tab, or clear it if no skips are available.
- *
- * @param {number} [tabId] — specific tab to update (omit for global)
- */
-async function updateBadge(tabId) {
-  try {
-    const premium = await isPremium();
-
-    if (premium) {
-      // Premium users → show a "∞" indicator
-      await chrome.action.setBadgeText({ text: '∞', ...(tabId && { tabId }) });
-    } else {
-      const { skipCount, maxSkips } = (await checkSkipLimit());
-      const remaining = Math.max(0, maxSkips - skipCount);
-      await chrome.action.setBadgeText({
-        text: remaining > 0 ? String(remaining) : '0',
-        ...(tabId && { tabId }),
-      });
-    }
-
-    await chrome.action.setBadgeBackgroundColor({ color: BADGE_COLOR });
-  } catch (error) {
-    console.error('[StreamShield] Error updating badge:', error);
-  }
+  return { skipMap: combinedEntry };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Event Listeners (registered synchronously at the top level — MV3 requirement)
 // ─────────────────────────────────────────────────────────────────────────────
 
-/**
- * onInstalled — runs once on fresh install and on every update.
- * Sets default preferences for new users and logs lifecycle events.
- */
 chrome.runtime.onInstalled.addListener((details) => {
   (async () => {
     try {
       if (details.reason === 'install') {
-        console.log('[StreamShield] Fresh install — setting default preferences');
+        console.log('[SkipLazier] Fresh install — setting default preferences');
         await setPreferences(DEFAULT_PREFS);
-
-        // Initialise the badge on install
-        await updateBadge();
       }
 
       if (details.reason === 'update') {
         console.log(
-          `[StreamShield] Updated from v${details.previousVersion ?? 'unknown'} → v${chrome.runtime.getManifest().version}`
+          `[SkipLazier] Updated from v${details.previousVersion ?? 'unknown'} → v${chrome.runtime.getManifest().version}`
         );
       }
 
-      // Pre-warm the skip-map cache so the first lookup is fast
+      await migrateFromLegacyStorage();
       loadSkipMaps();
     } catch (error) {
-      console.error('[StreamShield] onInstalled error:', error);
+      console.error('[SkipLazier] onInstalled error:', error);
     }
   })();
 });
 
-/**
- * onStartup — fires when the browser profile starts (cold boot, not just SW wake).
- * Good place to refresh badge state.
- */
 chrome.runtime.onStartup.addListener(() => {
   (async () => {
     try {
-      await updateBadge();
+      await migrateFromLegacyStorage();
       loadSkipMaps();
     } catch (error) {
-      console.error('[StreamShield] onStartup error:', error);
+      console.error('[SkipLazier] onStartup error:', error);
     }
   })();
 });
 
-/**
- * onMessage — central message router.
- *
- * Uses the IIFE + `return true` pattern to keep the message channel open
- * while the async handler executes (required by MV3 service workers).
- */
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  // Validate incoming message structure
   if (!message?.type) {
     sendResponse({ error: 'Invalid message: missing "type" field' });
-    return false; // synchronous response, no need to keep channel open
+    return false;
   }
 
   (async () => {
     try {
       switch (message.type) {
-        // ── Skip-map lookup ──────────────────────────────────────────────
         case MSG.GET_SKIP_MAP: {
           const { platform, videoId, title } = message;
-
           if (!platform || !videoId) {
             sendResponse({ error: 'GET_SKIP_MAP requires "platform" and "videoId"' });
             return;
           }
-
-          const result = await handleGetSkipMap(platform, videoId, title);
+          const result = await handleGetSkipMap(platform, videoId, title, sender.tab?.id);
           sendResponse(result);
           break;
         }
 
-        // ── Usage check ──────────────────────────────────────────────────
-        case MSG.CHECK_USAGE: {
-          const result = await handleCheckUsage();
-          sendResponse(result);
-          break;
-        }
-
-        // ── Increment skip counter ───────────────────────────────────────
         case MSG.INCREMENT_USAGE: {
           const { duration, category } = message;
-          const result = await handleIncrementUsage(duration, category);
-
-          // Refresh badge after usage changes
-          await updateBadge(sender.tab?.id);
-
-          // If limit reached, notify the content script proactively
-          if (result.limitReached && sender.tab?.id) {
-            try {
-              await chrome.tabs.sendMessage(sender.tab.id, {
-                type: MSG.LIMIT_REACHED,
-                skipCount: result.usage.skipCount,
-                maxSkips: LIMITS.FREE_SKIPS_PER_MONTH,
-              });
-            } catch {
-              // Content script may have already unloaded — safe to ignore
-            }
+          const usage = await incrementUsage();
+          if (duration > 0) {
+            await recordTimeSaved(duration, category);
           }
-
-          sendResponse(result);
+          sendResponse({ usage });
           break;
         }
 
-        // ── Content script ready notification ────────────────────────────
         case MSG.CONTENT_READY: {
           console.log(
-            `[StreamShield] Content script ready on tab ${sender.tab?.id} — ${sender.tab?.url}`
+            `[SkipLazier] Content script ready on tab ${sender.tab?.id} — ${sender.tab?.url}`
           );
-          // Refresh badge for this tab
-          await updateBadge(sender.tab?.id);
           sendResponse({ ack: true });
           break;
         }
 
-        // ── Open Premium Page CTA ────────────────────────────────────────
         case MSG.OPEN_PREMIUM: {
           await chrome.tabs.create({
-            url: 'https://streamshield.app/upgrade?ref=overlay_cta',
+            url: 'https://skiplazier.app/upgrade?ref=overlay_cta',
           });
           sendResponse({ success: true });
           break;
         }
 
-        // ── Save Custom Skip Segment ─────────────────────────────────────
         case MSG.SAVE_CUSTOM_SEGMENT: {
           const { platform, videoId, segment } = message;
           if (!platform || !videoId || !segment) {
             sendResponse({ error: 'SAVE_CUSTOM_SEGMENT requires platform, videoId, and segment' });
             return;
           }
-
-          // Validation (Task 13)
-          if (
-            typeof segment.startTime !== 'number' ||
-            isNaN(segment.startTime) ||
-            segment.startTime < 0
-          ) {
+          if (typeof segment.startTime !== 'number' || isNaN(segment.startTime) || segment.startTime < 0) {
             sendResponse({ error: 'Validation failed: startTime must be a number >= 0' });
             return;
           }
-          if (
-            typeof segment.endTime !== 'number' ||
-            isNaN(segment.endTime) ||
-            segment.endTime <= segment.startTime
-          ) {
+          if (typeof segment.endTime !== 'number' || isNaN(segment.endTime) || segment.endTime <= segment.startTime) {
             sendResponse({ error: 'Validation failed: endTime must be greater than startTime' });
             return;
           }
@@ -732,7 +625,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           break;
         }
 
-        // ── Delete Custom Skip Segment ───────────────────────────────────
         case MSG.DELETE_CUSTOM_SEGMENT: {
           const { platform, videoId, segmentIndex } = message;
           if (!platform || !videoId || typeof segmentIndex !== 'number') {
@@ -744,14 +636,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           break;
         }
 
-        // ── Get Time Saved Stats ─────────────────────────────────────────
         case MSG.GET_TIME_SAVED: {
           const stats = await getTimeSaved();
           sendResponse(stats);
           break;
         }
 
-        // ── Test AI API Key ──────────────────────────────────────────────
         case MSG.TEST_AI_KEY: {
           const { apiKey, provider, model, customEndpoint } = message;
           const res = await testAIKey(apiKey, provider, model, customEndpoint);
@@ -759,19 +649,27 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           break;
         }
 
-        // ── Analyze Video with AI ────────────────────────────────────────
         case MSG.ANALYZE_WITH_AI: {
           const { platform, videoId, title } = message;
           if (!platform || !videoId) {
             sendResponse({ error: 'ANALYZE_WITH_AI requires platform and videoId' });
             return;
           }
-          const aiMap = await analyzeVideoWithAI(platform, videoId, title);
-          sendResponse({ success: true, skipMap: aiMap });
+          const limitInfo = await checkAILimit();
+          if (limitInfo.aiLimitReached) {
+            sendResponse({ error: 'Free AI scan limit reached for this month.' });
+            return;
+          }
+          try {
+            const aiMap = await analyzeVideoWithAI(platform, videoId, title);
+            await incrementAIScanUsage();
+            sendResponse({ success: true, skipMap: aiMap });
+          } catch (error) {
+            sendResponse({ error: error.message });
+          }
           break;
         }
 
-        // ── Delete Entire AI Map ─────────────────────────────────────────
         case MSG.DELETE_AI_MAP: {
           const { platform, videoId } = message;
           if (!platform || !videoId) {
@@ -783,7 +681,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           break;
         }
 
-        // ── Delete Single AI Segment ─────────────────────────────────────
         case MSG.DELETE_AI_SEGMENT: {
           const { platform, videoId, segmentIndex } = message;
           if (!platform || !videoId || typeof segmentIndex !== 'number') {
@@ -795,56 +692,39 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           break;
         }
 
-        // ── Unknown message type ─────────────────────────────────────────
+        case MSG.IMPORT_MAPS: {
+          const { bundle } = message;
+          const result = await importMaps(bundle);
+          sendResponse(result);
+          break;
+        }
+
+        case MSG.EXPORT_MAPS: {
+          const result = await exportMaps();
+          sendResponse(result);
+          break;
+        }
+
         default:
-          console.warn(`[StreamShield] Unknown message type: "${message.type}"`);
+          console.warn(`[SkipLazier] Unknown message type: "${message.type}"`);
           sendResponse({ error: `Unknown message type: "${message.type}"` });
       }
     } catch (error) {
-      console.error(`[StreamShield] Error handling "${message.type}":`, error);
+      console.error(`[SkipLazier] Error handling "${message.type}":`, error);
       sendResponse({ error: error.message || 'Internal service worker error' });
     }
   })();
 
-  // MUST return true to signal that sendResponse will be called asynchronously
   return true;
 });
 
-/**
- * Tab activation listener — update badge when the user switches tabs so it
- * always reflects the current state.
- */
-chrome.tabs.onActivated.addListener((activeInfo) => {
-  updateBadge(activeInfo.tabId).catch((err) =>
-    console.error('[StreamShield] Badge update on tab switch failed:', err)
-  );
-});
-
-/**
- * Storage change listener — react to preference or premium-status changes
- * from the popup and refresh the badge accordingly.
- */
 chrome.storage.onChanged.addListener((changes, areaName) => {
   if (areaName !== 'local') return;
 
-  // If premium status or usage data changed, refresh the badge
-  if (changes[STORAGE_KEYS.PREMIUM] || changes[STORAGE_KEYS.USAGE]) {
-    updateBadge().catch((err) =>
-      console.error('[StreamShield] Badge update on storage change failed:', err)
-    );
-  }
-
-  // If preferences changed, notify all supported tabs
   if (changes[STORAGE_KEYS.PREFERENCES]) {
     (async () => {
       try {
-        const tabs = await chrome.tabs.query({
-          url: [
-            `*://*.${PLATFORMS.NETFLIX}/*`,
-            `*://*.${PLATFORMS.YOUTUBE}/*`,
-          ],
-        });
-
+        const tabs = await chrome.tabs.query({});
         const newPrefs = changes[STORAGE_KEYS.PREFERENCES].newValue;
 
         for (const tab of tabs) {
@@ -854,19 +734,15 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
               preferences: newPrefs,
             });
           } catch {
-            // Tab may not have the content script loaded — safe to ignore
+            console.warn(`[SkipLazier] Could not send prefs update to tab ${tab.id}`);
           }
         }
-
-        console.log(`[StreamShield] Broadcast PREFS_UPDATED to ${tabs.length} tab(s)`);
+        console.log(`[SkipLazier] Broadcast PREFS_UPDATED to tabs`);
       } catch (error) {
-        console.error('[StreamShield] Error broadcasting preference update:', error);
+        console.error('[SkipLazier] Error broadcasting preference update:', error);
       }
     })();
   }
 });
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Startup log
-// ─────────────────────────────────────────────────────────────────────────────
-console.log('[StreamShield] Service worker initialised');
+console.log('[SkipLazier] Service worker initialised');

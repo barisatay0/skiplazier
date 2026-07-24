@@ -7,20 +7,27 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const projectRoot = path.resolve(__dirname, '..');
 
-function parseTargetBrowser() {
+function parseArgs() {
   const args = process.argv.slice(2);
   let browserArg = process.env.TARGET_BROWSER || 'all';
+  let isDev = false;
+  let isWatch = false;
 
   for (const arg of args) {
     if (arg.startsWith('--browser=')) {
       browserArg = arg.split('=')[1];
     }
+    if (arg === '--dev') isDev = true;
+    if (arg === '--watch') isWatch = true;
   }
 
   const normalized = browserArg.toLowerCase();
-  if (normalized === 'chrome') return ['chrome'];
-  if (normalized === 'firefox') return ['firefox'];
-  return ['chrome', 'firefox'];
+  let targets;
+  if (normalized === 'chrome') targets = ['chrome'];
+  else if (normalized === 'firefox') targets = ['firefox'];
+  else targets = ['chrome', 'firefox'];
+
+  return { targets, isDev, isWatch };
 }
 
 function copyRecursiveSync(src, dest) {
@@ -37,8 +44,8 @@ function copyRecursiveSync(src, dest) {
   }
 }
 
-async function buildTarget(target) {
-  console.log(`\n📦 Building StreamShield for [${target.toUpperCase()}]...`);
+async function buildTarget(target, isDev) {
+  console.log(`\n📦 Building SkipLazier for [${target.toUpperCase()}]...`);
   const outDir = path.join(projectRoot, 'dist', target);
 
   // Clean output directory
@@ -47,37 +54,36 @@ async function buildTarget(target) {
   }
   fs.mkdirSync(outDir, { recursive: true });
 
+  const commonOptions = {
+    bundle: true,
+    target: 'es2020',
+    sourcemap: isDev ? 'inline' : false,
+    logLevel: 'info',
+    minify: !isDev,
+  };
+
   // 1. Bundle content script as IIFE
   await esbuild.build({
+    ...commonOptions,
     entryPoints: [path.join(projectRoot, 'content', 'content.js')],
     outfile: path.join(outDir, 'content', 'content.js'),
-    bundle: true,
     format: 'iife',
-    target: 'es2020',
-    sourcemap: false,
-    logLevel: 'info',
   });
 
   // 2. Bundle service worker as ES module
   await esbuild.build({
+    ...commonOptions,
     entryPoints: [path.join(projectRoot, 'background', 'service-worker.js')],
     outfile: path.join(outDir, 'background', 'service-worker.js'),
-    bundle: true,
     format: 'esm',
-    target: 'es2020',
-    sourcemap: false,
-    logLevel: 'info',
   });
 
   // 3. Bundle popup script as IIFE (not ESM — it's loaded by popup.html directly)
   await esbuild.build({
+    ...commonOptions,
     entryPoints: [path.join(projectRoot, 'popup', 'popup.js')],
     outfile: path.join(outDir, 'popup', 'popup.js'),
-    bundle: true,
     format: 'iife',
-    target: 'es2020',
-    sourcemap: false,
-    logLevel: 'info',
   });
 
   // 4. Copy static files & UI assets
@@ -116,7 +122,8 @@ async function buildTarget(target) {
     };
     manifest.browser_specific_settings = {
       gecko: {
-        id: 'streamshield@yourdomain.com',
+        id: 'skiplazier@extension',
+        strict_min_version: '109.0',
       },
     };
   }
@@ -131,9 +138,40 @@ async function buildTarget(target) {
 }
 
 async function main() {
-  const targets = parseTargetBrowser();
+  const { targets, isDev, isWatch } = parseArgs();
+
+  if (isWatch) {
+    console.log('👁  Watch mode enabled — rebuilding on file changes...\n');
+  }
+
   for (const target of targets) {
-    await buildTarget(target);
+    await buildTarget(target, isDev);
+  }
+
+  if (isWatch) {
+    const watchDirs = ['content', 'background', 'popup', 'shared', 'data'].map(
+      (d) => path.join(projectRoot, d)
+    );
+
+    const { watch } = await import('fs');
+    for (const dir of watchDirs) {
+      if (!fs.existsSync(dir)) continue;
+      fs.watch(dir, { recursive: true }, async (eventType, filename) => {
+        if (!filename || filename.endsWith('~') || filename.startsWith('.')) return;
+        console.log(`\n🔄 Change detected: ${filename}`);
+        try {
+          for (const target of targets) {
+            await buildTarget(target, isDev);
+          }
+        } catch (err) {
+          console.error('❌ Rebuild failed:', err.message);
+        }
+      });
+    }
+
+    // Keep process alive
+    process.stdin.resume();
+    console.log('\nPress Ctrl+C to stop watching.\n');
   }
 }
 
