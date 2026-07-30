@@ -118,6 +118,8 @@ export const DEFAULT_PREFS = {
   nsfw: false,
   skipMode: 'auto', // 'auto' | 'prompt'
   muteJumpscares: false,
+  showTimelineMarkers: true,
+  showOverlayUI: true,
   theme: 'dark',
 };
 
@@ -320,34 +322,71 @@ export const PLATFORM_ADAPTERS = [
 
 /**
  * Generic fallback adapter — used when no known platform matches.
- * Works on any site that has a <video> element.
+ * Works on any site or embedded iframe that has a <video> element (e.g. RapidFrame, CloseLoad, Filemoon, JWPlayer, etc.)
  */
 export const GENERIC_ADAPTER = {
   id: 'generic',
-  label: 'Unknown Site',
+  label: 'Web Player',
   hostPatterns: [],
   extractVideoId: (url) => {
-    // Try common URL patterns for video IDs
-    const u = new URL(url);
-    const patterns = [
-      /\/watch\/([^/?#]+)/,
-      /\/video\/([^/?#]+)/,
-      /\/embed\/([^/?#]+)/,
-      /\/play\/([^/?#]+)/,
-      /\/v\/([^/?#]+)/,
-      /[?&]v=([^&#]+)/,
-      /[?&]id=([^&#]+)/,
-    ];
-    for (const pattern of patterns) {
-      const match = u.href.match(pattern);
-      if (match) return match[1];
+    try {
+      const u = new URL(url);
+      const patterns = [
+        /\/watch\/([^/?#]+)/,
+        /\/video\/([^/?#]+)/,
+        /\/embed\/([^/?#]+)/,
+        /\/e\/([^/?#]+)/,
+        /\/f\/([^/?#]+)/,
+        /\/d\/([^/?#]+)/,
+        /\/play\/([^/?#]+)/,
+        /\/v\/([^/?#]+)/,
+        /[?&]v=([^&#]+)/,
+        /[?&]id=([^&#]+)/,
+        /[?&]file=([^&#]+)/,
+        /[?&]url=([^&#]+)/,
+      ];
+      for (const pattern of patterns) {
+        const match = u.href.match(pattern);
+        if (match && match[1] && match[1].length > 2) return match[1];
+      }
+      // Fallback: sanitized domain + pathname
+      const cleanPath = u.pathname.replace(/\//g, '_').replace(/^_|_$/g, '');
+      return cleanPath ? `${u.hostname}_${cleanPath}` : u.hostname;
+    } catch {
+      return 'generic_video';
     }
-    // Fallback: use pathname hash as ID
-    return u.pathname.replace(/\//g, '_').replace(/^_|_$/g, '') || u.hostname;
   },
-  videoSelectors: [],
-  containerSelectors: [],
-  scrubberSelectors: [],
+  videoSelectors: [
+    'video',
+    '[class*="player"] video',
+    '[id*="player"] video',
+    '.jw-video',
+    '.vjs-tech',
+    '.plyr__video-wrapper video',
+  ],
+  containerSelectors: [
+    '[class*="player-container"]',
+    '[class*="player_container"]',
+    '[class*="video-container"]',
+    '[class*="video_container"]',
+    '[id*="player"]',
+    '.jwplayer',
+    '.video-js',
+    '.plyr',
+    '.clappr',
+  ],
+  scrubberSelectors: [
+    '.jw-progress',
+    '.vjs-progress-control',
+    '.plyr__progress',
+    '.clappr-seekbar',
+    '[class*="progress-bar"]',
+    '[class*="progressbar"]',
+    '[class*="seekbar"]',
+    '[class*="scrubber"]',
+    '[class*="timeline"]',
+    'input[type="range"]',
+  ],
   spaEvents: [],
   usePollNavigation: true,
   titleSelector: null,

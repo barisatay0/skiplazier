@@ -388,10 +388,15 @@ import {
           videoTitle = titleEl.textContent;
         }
       }
+      if (!videoTitle || videoTitle.length < 3 || videoTitle === 'Embedded Video' || videoTitle.includes('player') || videoTitle.includes('embed')) {
+        const metaOg = document.querySelector('meta[property="og:title"]')?.content;
+        const h1Title = document.querySelector('h1')?.textContent;
+        videoTitle = metaOg || h1Title || videoTitle || window.location.hostname;
+      }
       if (adapter.titleSuffix) {
         videoTitle = videoTitle.replace(adapter.titleSuffix, '');
       }
-      videoTitle = videoTitle.trim();
+      videoTitle = (videoTitle || '').trim();
 
       console.log(`[SkipLazier] Fetching skip map for ${adapter.id}:${currentVideoId} ("${videoTitle}")`);
       const response = await sendMsg(MSG.GET_SKIP_MAP, {
@@ -604,6 +609,7 @@ import {
    * @param {number} startTime  — original start time (for undo seek-back)
    */
   function showToast(seg, segIndex, duration, startTime) {
+    if (prefs.showOverlayUI === false) return;
     // Remove any existing toast
     dismissToast();
 
@@ -827,6 +833,7 @@ import {
   let activePromptIndex = null;
 
   function showPromptOverlay(seg, segIndex) {
+    if (prefs.showOverlayUI === false) return;
     if (currentPrompt && activePromptIndex === segIndex) return;
     dismissPromptOverlay();
 
@@ -992,17 +999,43 @@ import {
   // =========================================================================
 
   /**
+   * Deep query selector that traverses across Light DOM and Shadow DOM roots.
+   * @param {string} selector
+   * @param {Document|Element|ShadowRoot} [root=document]
+   * @returns {Array<Element>}
+   */
+  function queryDeepSelectorAll(selector, root = document) {
+    let elements = [];
+    try {
+      if (root.querySelectorAll) {
+        elements = Array.from(root.querySelectorAll(selector));
+      }
+      const shadowHosts = root.querySelectorAll ? root.querySelectorAll('*') : [];
+      for (let i = 0; i < shadowHosts.length; i++) {
+        if (shadowHosts[i].shadowRoot) {
+          elements = elements.concat(queryDeepSelectorAll(selector, shadowHosts[i].shadowRoot));
+        }
+      }
+    } catch {
+      /* ignore invalid selector errors in deep trees */
+    }
+    return elements;
+  }
+
+  /**
    * Find the "main" video element on the page based on adapter configuration.
+   * Traverses across both Light DOM and Shadow DOM roots.
    * @returns {HTMLVideoElement|null}
    */
   function findMainVideo() {
     if (adapter.videoSelectors.length > 0) {
-      const selected = document.querySelector(adapter.videoSelectors.join(', '));
-      if (selected && selected.tagName === 'VIDEO') return selected;
+      for (const selector of adapter.videoSelectors) {
+        const found = document.querySelector(selector);
+        if (found && found.tagName === 'VIDEO') return found;
+      }
     }
 
-    /** @type {NodeListOf<HTMLVideoElement>} */
-    const videos = document.querySelectorAll('video');
+    const videos = queryDeepSelectorAll('video');
     if (videos.length === 0) return null;
     if (videos.length === 1) return videos[0];
 
@@ -1015,7 +1048,7 @@ import {
       const area = (v.videoWidth || v.clientWidth || 0) * (v.videoHeight || v.clientHeight || 0);
       let score = area;
       if (!v.paused) score += 1e9; // Strongly prefer playing video
-      if (v.src || v.querySelector('source')) score += 1e6;
+      if (v.src || v.querySelector('source') || v.srcObject) score += 1e6;
 
       if (score > bestScore) {
         bestScore = score;
@@ -1168,17 +1201,24 @@ import {
     return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
   }
 
-  /**
-   * Render skip segment visual markers directly onto the video progress scrubber bar.
-   */
   function renderTimelineMarkers() {
-    if (!activeVideo || !activeVideo.duration || segments.length === 0) {
+    if (prefs.showTimelineMarkers === false || !activeVideo || !activeVideo.duration || segments.length === 0) {
       removeTimelineMarkers();
       return;
     }
 
-    const scrubber = findScrubberBar();
-    if (!scrubber) return;
+    let scrubber = findScrubberBar();
+    let isFallback = false;
+
+    if (!scrubber) {
+      scrubber = findVideoContainer();
+      isFallback = true;
+    }
+
+    if (!scrubber) {
+      removeTimelineMarkers();
+      return;
+    }
 
     if (!timelineMarkersEl || !timelineMarkersEl.isConnected) {
       removeTimelineMarkers();
@@ -1191,6 +1231,27 @@ import {
       scrubber.appendChild(timelineMarkersEl);
     }
 
+    // Explicitly set dimensions and positioning on host element to prevent zero-height collapse
+    timelineMarkersEl.style.position = 'absolute';
+    timelineMarkersEl.style.pointerEvents = 'none';
+    if (isFallback) {
+      timelineMarkersEl.style.bottom = '0px';
+      timelineMarkersEl.style.left = '0px';
+      timelineMarkersEl.style.right = '0px';
+      timelineMarkersEl.style.height = '8px';
+      timelineMarkersEl.style.top = 'auto';
+      timelineMarkersEl.style.width = '100%';
+      timelineMarkersEl.style.zIndex = '99999';
+    } else {
+      timelineMarkersEl.style.top = '0px';
+      timelineMarkersEl.style.left = '0px';
+      timelineMarkersEl.style.right = '0px';
+      timelineMarkersEl.style.bottom = '0px';
+      timelineMarkersEl.style.width = '100%';
+      timelineMarkersEl.style.height = '100%';
+      timelineMarkersEl.style.zIndex = '9999';
+    }
+
     const duration = activeVideo.duration;
     const themeColors = getThemeColors();
 
@@ -1199,13 +1260,18 @@ import {
         :host {
           position: absolute;
           inset: 0;
+          width: 100%;
+          height: 100%;
           pointer-events: none;
-          z-index: 20;
+          z-index: 9999;
+          display: block;
         }
 
         .ss-markers-track {
           position: absolute;
           inset: 0;
+          width: 100%;
+          height: 100%;
           pointer-events: none;
         }
 
@@ -1213,43 +1279,41 @@ import {
           position: absolute;
           top: 0;
           bottom: 0;
+          height: 100%;
+          min-height: 6px;
           pointer-events: auto;
           cursor: pointer;
           border-radius: 2px;
-          opacity: 0.9;
-          box-shadow: 0 0 6px ${themeColors.accent}aa, 0 0 2px rgba(0, 0, 0, 0.8);
-          border-left: 2px solid ${themeColors.accent};
-          border-right: 2px solid ${themeColors.accent};
-          transition: transform 0.15s ease, opacity 0.15s ease, filter 0.15s ease, box-shadow 0.15s ease;
+          opacity: 0.95;
+          box-shadow: 0 0 6px rgba(0, 0, 0, 0.7);
+          transition: transform 0.15s ease, opacity 0.15s ease, filter 0.15s ease;
         }
 
         .ss-marker-item:hover {
           opacity: 1;
-          transform: scaleY(1.4);
+          transform: scaleY(1.5);
           filter: brightness(1.3);
-          box-shadow: 0 0 10px ${themeColors.accent}, 0 0 4px ${themeColors.accent};
-          z-index: 30;
+          box-shadow: 0 0 10px ${themeColors.accent}, 0 0 4px #ffffff;
+          z-index: 10000;
         }
       </style>
       <div class="ss-markers-track">
     `;
 
-    segments.forEach((seg, index) => {
+    segments.forEach((seg) => {
       if (!prefs[seg.category]) return;
       const cat = CATEGORIES[seg.category] || { icon: '⏭️', label: seg.category, color: '#8C6CFF' };
       const startPct = Math.max(0, Math.min(100, (seg.startTime / duration) * 100));
       const endPct = Math.max(0, Math.min(100, (seg.endTime / duration) * 100));
-      const widthPct = Math.max(0.4, endPct - startPct);
+      const widthPct = Math.max(0.5, endPct - startPct);
 
       const titleText = `${cat.icon} ${cat.label} [${formatTimeShort(seg.startTime)} - ${formatTimeShort(seg.endTime)}] — ${seg.label || 'Filtered content'}`;
-      const markerBg = (prefs.theme && prefs.theme !== 'dark')
-        ? `linear-gradient(180deg, ${themeColors.accent}, ${cat.color})`
-        : cat.color;
+      const markerBg = cat.color || themeColors.accent;
 
       markerStyles += `
         <div class="ss-marker-item"
              data-start-time="${seg.startTime}"
-             style="left: ${startPct}%; width: ${widthPct}%; background: ${markerBg};"
+             style="left: ${startPct}%; width: ${widthPct}%; background: ${markerBg}; border-left: 2px solid #ffffff; border-right: 2px solid #ffffff;"
              title="${escapeHTML(titleText)}">
         </div>
       `;

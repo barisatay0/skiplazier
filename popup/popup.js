@@ -36,6 +36,8 @@ const $usageHint         = document.getElementById('usage-hint');
 const $premiumSection    = document.getElementById('premium-section');
 const $footerVersion     = document.getElementById('footer-version');
 const $themeSelector     = document.getElementById('theme-selector');
+const $toggleTimelineMarkers = document.getElementById('toggle-timeline-markers');
+const $toggleOverlayUI        = document.getElementById('toggle-overlay-ui');
 
 // Custom & Maps DOM References
 const $customSegmentsList= document.getElementById('custom-segments-list');
@@ -499,6 +501,14 @@ function applyPreferences(prefs) {
     $toggleMute.checked = !!prefs.muteJumpscares;
   }
 
+  // Display Options
+  if ($toggleTimelineMarkers) {
+    $toggleTimelineMarkers.checked = prefs.showTimelineMarkers !== false;
+  }
+  if ($toggleOverlayUI) {
+    $toggleOverlayUI.checked = prefs.showOverlayUI !== false;
+  }
+
   // Theme
   const theme = prefs.theme || 'dark';
   document.body.dataset.theme = theme;
@@ -776,7 +786,7 @@ function handleTabClick(e) {
     renderInsights();
   } else if (targetTab === 'tab-custom') {
     renderCustomSegments();
-  } else if (targetTab === 'tab-collection') {
+    renderGlobalMaps();
     renderImportedMaps();
   }
 }
@@ -817,6 +827,24 @@ async function handleMuteToggle() {
     await setPreferences({ muteJumpscares });
   } catch (err) {
     console.error('[SkipLazier] Failed to save mute preference:', err);
+  }
+}
+
+async function handleTimelineMarkersToggle() {
+  try {
+    const showTimelineMarkers = $toggleTimelineMarkers.checked;
+    await setPreferences({ showTimelineMarkers });
+  } catch (err) {
+    console.error('[SkipLazier] Failed to save timeline markers preference:', err);
+  }
+}
+
+async function handleOverlayUIToggle() {
+  try {
+    const showOverlayUI = $toggleOverlayUI.checked;
+    await setPreferences({ showOverlayUI });
+  } catch (err) {
+    console.error('[SkipLazier] Failed to save overlay UI preference:', err);
   }
 }
 
@@ -1061,6 +1089,14 @@ function bindEvents() {
     $toggleMute.addEventListener('change', handleMuteToggle);
   }
 
+  // Display option toggles
+  if ($toggleTimelineMarkers) {
+    $toggleTimelineMarkers.addEventListener('change', handleTimelineMarkersToggle);
+  }
+  if ($toggleOverlayUI) {
+    $toggleOverlayUI.addEventListener('change', handleOverlayUIToggle);
+  }
+
   // Custom Skip Form
   if ($customForm) {
     $customForm.addEventListener('submit', handleCustomSkipSubmit);
@@ -1142,6 +1178,7 @@ async function init() {
   await refreshAll();
   await loadAISettingsUI();
   await renderCustomSegments();
+  await renderGlobalMaps();
   await renderImportedMaps();
 }
 
