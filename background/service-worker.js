@@ -9,7 +9,7 @@
  *   • IIFE + return true pattern for async message handlers
  */
 
-import { MSG, STORAGE_KEYS, LIMITS, CATEGORY_IDS } from '../shared/constants.js';
+import { MSG, STORAGE_KEYS, LIMITS, CATEGORY_IDS, SPONSORBLOCK_API, ANALYSIS_CONFIG } from '../shared/constants.js';
 import {
   getPreferences,
   setPreferences,
@@ -34,6 +34,13 @@ import {
   DEFAULT_PREFS,
   browserAPI,
 } from '../shared/storage-utils.js';
+import {
+  fetchSponsorBlockSegments,
+  buildAnalysisSystemPrompt,
+  buildAnalysisUserPrompt,
+  buildGeminiMultimodalBody,
+  determineTier,
+} from '../shared/analysis-tiers.js';
 
 import skipMapsData from '../data/skip-maps.json';
 
@@ -202,79 +209,47 @@ async function testAIKey(apiKey, provider = 'gemini', model = 'gemini-2.5-flash'
 
 /**
  * Generate skip map segments for a video using AI.
+ * Enhanced with multi-tier analysis support (subtitles, frames, metadata).
  * @param {string} platform
  * @param {string} videoId
  * @param {string} [videoTitle]
+ * @param {Object} [analysisData] - Additional data from content script
+ * @param {string} [analysisData.subtitleTranscript] - Formatted subtitle transcript
+ * @param {Array<{time: number, data: string}>} [analysisData.frames] - Base64 JPEG frames
+ * @param {number} [analysisData.videoDuration] - Video duration in seconds
+ * @param {string} [analysisData.channelName] - Channel/creator name
  * @returns {Promise<Object>} Generated SkipMapEntry
  */
-async function analyzeVideoWithAI(platform, videoId, videoTitle = '') {
+async function analyzeVideoWithAI(platform, videoId, videoTitle = '', analysisData = {}) {
   const aiSettings = await getAISettings();
   if (!aiSettings.apiKey && aiSettings.provider !== 'local') {
     throw new Error('AI API Key is missing. Configure it in Extension Popup -> Settings.');
   }
 
-  const systemPrompt = `You are SkipLazier AI, a high-precision video content analysis engine.
-Your task is to identify exact timestamp intervals (in seconds) for sensitive or skippable content categories in the provided video.
+  const { subtitleTranscript, frames, videoDuration, channelName } = analysisData;
 
-Target categories to evaluate: [filler, intro, outro, recap, sponsor, gore, horror, nsfw].
+  const hasSubtitles = Boolean(subtitleTranscript && subtitleTranscript.length > 10);
+  const hasFrames = Boolean(frames && frames.length > 0);
 
-CATEGORY DEFINITIONS:
-- "filler": Boring dialogues, slow pacing, scenes that don't advance the plot, non-narrative padding, host monologues.
-- "intro": Opening credits, theme songs, title sequences, channel intros.
-- "outro": End credits, post-credit scenes, closing sequences.
-- "recap": "Previously on..." recaps and episode summaries.
-- "sponsor": Sponsored segments, ad reads, product placements, subscribe reminders.
-- "gore": Graphic violence, blood, dismemberment, open wounds, body horror.
-- "horror": Sudden loud audio/visual jumpscares, screamers, terrifying creature pop-ups, intense tension peaks.
-- "nsfw": Nudity, explicit sexual scenes, adult humor, highly intimate or explicit scenes.
+  const tierInfo = determineTier({
+    platform,
+    hasSubtitles,
+    hasFrames,
+    framesBlocked: analysisData.framesBlocked || false,
+  });
 
-GENERIC FORMAT GUIDELINES:
-1. MUSIC VIDEOS & SONGS:
-- Pre-song skits (~0s to ~30s) -> mark as "intro" or "filler".
-- Post-song credits -> mark as "outro".
-2. FEATURE-LENGTH CINEMA FILMS:
-- Identify Opening Studio Logos & Title Credits (~0s to ~120s) -> "intro".
-- End Credits (~last 2-5 minutes) -> "outro".
-- Do NOT invent fake mid-movie filler segments.
-3. MULTI-SKETCH SHOWS & TV VARIETY EPISODES:
-- Opening theme intros -> "intro".
-- Sponsor ads -> "sponsor".
-- Closing credit roll -> "outro".
+  console.log(`[SkipLazier] AI Analysis Tier ${tierInfo.tier}: ${tierInfo.description}`);
+  console.log(`[SkipLazier]   Subtitles: ${hasSubtitles ? 'YES' : 'NO'}, Frames: ${hasFrames ? `YES (${frames?.length})` : 'NO'}`);
 
-CRITICAL PRECISION RULES:
-1. REASONABLE ESTIMATION: Analyze the video title and general content format to estimate timestamp intervals.
-2. DO NOT SKIP CORE NARRATIVE UNLESS REQUESTED: Ensure category labels clearly describe the segment.
-3. VALID TIMESTAMPS:
-   - startTime must be >= 0.
-   - endTime MUST be strictly greater than startTime (at least 3 seconds long).
-   - Segments must not overlap for the same category.
-
-OUTPUT FORMAT:
-Return ONLY valid JSON matching this structure:
-{
-  "segments": [
-    {
-      "startTime": 0,
-      "endTime": 22,
-      "category": "intro",
-      "label": "Opening Intro & Title Credits"
-    },
-    {
-      "startTime": 920,
-      "endTime": 1040,
-      "category": "sponsor",
-      "label": "Ad Read"
-    }
-  ]
-}
-If no matching content: {"segments": []}`;
-
-  const userPrompt = `Platform: ${platform}
-Video ID: ${videoId}
-Video Title: "${videoTitle || videoId}"
-
-Analyze this video and provide exact skip segments for ALL skippable categories: [filler, intro, outro, recap, sponsor, gore, horror, nsfw].
-If there is no content to skip, return {"segments": []}.`;
+  const systemPrompt = buildAnalysisSystemPrompt({ hasSubtitles, hasFrames });
+  const userPrompt = buildAnalysisUserPrompt({
+    platform,
+    videoId,
+    videoTitle,
+    subtitleTranscript: hasSubtitles ? subtitleTranscript : undefined,
+    videoDuration,
+    channelName,
+  });
 
   let responseText = '';
   const provider = aiSettings.provider || 'gemini';
@@ -282,14 +257,19 @@ If there is no content to skip, return {"segments": []}.`;
   if (provider === 'gemini') {
     const model = aiSettings.model || 'gemini-2.5-flash';
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(aiSettings.apiKey)}`;
+
+    // Use multimodal body when frames are available
+    const body = hasFrames
+      ? buildGeminiMultimodalBody(systemPrompt, userPrompt, frames)
+      : {
+          contents: [{ parts: [{ text: `${systemPrompt}\n\n${userPrompt}` }] }],
+          generationConfig: { responseMimeType: 'application/json', maxOutputTokens: 4096 },
+        };
     
     const res = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: `${systemPrompt}\n\n${userPrompt}` }] }],
-        generationConfig: { responseMimeType: 'application/json', maxOutputTokens: 2048 },
-      }),
+      body: JSON.stringify(body),
     });
 
     if (!res.ok) {
@@ -316,7 +296,7 @@ If there is no content to skip, return {"segments": []}.`;
           { role: 'user', content: userPrompt },
         ],
         response_format: { type: 'json_object' },
-        max_tokens: 2048,
+        max_tokens: 4096,
       }),
     });
 
@@ -341,7 +321,7 @@ If there is no content to skip, return {"segments": []}.`;
       },
       body: JSON.stringify({
         model,
-        max_tokens: 2048,
+        max_tokens: 4096,
         system: systemPrompt,
         messages: [{ role: 'user', content: userPrompt }],
       }),
@@ -415,11 +395,14 @@ If there is no content to skip, return {"segments": []}.`;
     videoId,
     title: videoTitle || `AI Filtered ${videoId}`,
     source: 'ai',
+    analysisTier: tierInfo.tier,
+    analysisMethod: tierInfo.method,
+    confidence: parsed.confidence || (hasFrames ? 'high' : hasSubtitles ? 'medium' : 'low'),
     segments: validSegments.sort((a, b) => a.startTime - b.startTime),
   };
 
   await saveAIMap(platform, videoId, entry);
-  console.log(`[SkipLazier] AI analysis completed for ${platform}:${videoId} via [${provider.toUpperCase()}] — generated ${validSegments.length} segment(s)`);
+  console.log(`[SkipLazier] AI analysis completed for ${platform}:${videoId} via [${provider.toUpperCase()}] Tier ${tierInfo.tier} — generated ${validSegments.length} segment(s)`);
 
   return entry;
 }
@@ -472,14 +455,77 @@ async function handleGetSkipMap(platform, videoId, videoTitle = '', tabId) {
   const customEntry = customMaps[key] ?? null;
   let aiEntry = aiMaps[key] ?? null;
 
+  // Tier 1: Check SponsorBlock for YouTube
+  if (platform === 'youtube' && videoId && !staticEntry && !importedEntry && !customEntry && !aiEntry) {
+    try {
+      console.log(`[SkipLazier] Tier 1: Checking SponsorBlock for youtube:${videoId}`);
+      const sbResult = await fetchSponsorBlockSegments(videoId);
+      if (sbResult.success && sbResult.segments.length > 0) {
+        console.log(`[SkipLazier] SponsorBlock returned ${sbResult.segments.length} segment(s)`);
+        // Store as AI map so it persists
+        aiEntry = {
+          platform,
+          videoId,
+          title: videoTitle || videoId,
+          source: 'sponsorblock',
+          analysisTier: 1,
+          analysisMethod: 'community',
+          confidence: 'high',
+          segments: sbResult.segments,
+        };
+        await saveAIMap(platform, videoId, aiEntry);
+      }
+    } catch (err) {
+      console.warn(`[SkipLazier] SponsorBlock lookup failed:`, err.message);
+    }
+  }
+
+  // Tier 2-4: AI Analysis (if no data from Tier 1 or bundled maps)
   if (!staticEntry && !importedEntry && !customEntry && !aiEntry) {
     const aiSettings = await getAISettings();
     if (aiSettings.enabled && aiSettings.apiKey && aiSettings.autoAnalyze) {
       const limitInfo = await checkAILimit();
       if (!limitInfo.aiLimitReached) {
         try {
-          console.log(`[SkipLazier] Auto-triggering AI skip map generation for ${key} ("${videoTitle}")`);
-          aiEntry = await analyzeVideoWithAI(platform, videoId, videoTitle);
+          console.log(`[SkipLazier] Tier 2-4: Auto-triggering AI analysis for ${key} ("${videoTitle}")`);
+
+          // Request subtitle extraction and frame capture from content script
+          let analysisData = { framesBlocked: false };
+
+          if (tabId) {
+            try {
+              const subtitleResult = await chrome.tabs.sendMessage(tabId, { type: MSG.EXTRACT_SUBTITLES });
+              if (subtitleResult?.success) {
+                analysisData.subtitleTranscript = subtitleResult.transcript;
+                console.log(`[SkipLazier] Extracted ${subtitleResult.count} subtitle entries`);
+              }
+            } catch (subErr) {
+              console.warn('[SkipLazier] Subtitle extraction failed:', subErr.message);
+            }
+
+            // Only attempt frame capture for Gemini (vision-capable)
+            if (aiSettings.provider === 'gemini') {
+              try {
+                const frameResult = await chrome.tabs.sendMessage(tabId, {
+                  type: MSG.CAPTURE_FRAMES,
+                  interval: ANALYSIS_CONFIG.frameInterval,
+                  maxFrames: ANALYSIS_CONFIG.maxFrames,
+                });
+                if (frameResult?.success) {
+                  analysisData.frames = frameResult.frames;
+                  console.log(`[SkipLazier] Captured ${frameResult.frames.length} video frames`);
+                } else if (frameResult?.error) {
+                  analysisData.framesBlocked = true;
+                  console.log(`[SkipLazier] Frame capture blocked: ${frameResult.error}`);
+                }
+              } catch (frameErr) {
+                analysisData.framesBlocked = true;
+                console.warn('[SkipLazier] Frame capture failed:', frameErr.message);
+              }
+            }
+          }
+
+          aiEntry = await analyzeVideoWithAI(platform, videoId, videoTitle, analysisData);
           await incrementAIScanUsage();
         } catch (err) {
           console.warn(`[SkipLazier] Auto AI analysis failed for ${key}:`, err.message);
@@ -661,7 +707,39 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             return;
           }
           try {
-            const aiMap = await analyzeVideoWithAI(platform, videoId, title);
+            // Gather analysis data from content script
+            let analysisData = { framesBlocked: false };
+            const aiSettings = await getAISettings();
+
+            // Find the active tab to request data from content script
+            const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+            if (activeTab?.id) {
+              try {
+                const subtitleResult = await chrome.tabs.sendMessage(activeTab.id, { type: MSG.EXTRACT_SUBTITLES });
+                if (subtitleResult?.success) {
+                  analysisData.subtitleTranscript = subtitleResult.transcript;
+                }
+              } catch { /* Content script may not be ready */ }
+
+              if (aiSettings.provider === 'gemini') {
+                try {
+                  const frameResult = await chrome.tabs.sendMessage(activeTab.id, {
+                    type: MSG.CAPTURE_FRAMES,
+                    interval: ANALYSIS_CONFIG.frameInterval,
+                    maxFrames: ANALYSIS_CONFIG.maxFrames,
+                  });
+                  if (frameResult?.success) {
+                    analysisData.frames = frameResult.frames;
+                  } else if (frameResult?.error) {
+                    analysisData.framesBlocked = true;
+                  }
+                } catch {
+                  analysisData.framesBlocked = true;
+                }
+              }
+            }
+
+            const aiMap = await analyzeVideoWithAI(platform, videoId, title, analysisData);
             await incrementAIScanUsage();
             sendResponse({ success: true, skipMap: aiMap });
           } catch (error) {

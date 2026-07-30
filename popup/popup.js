@@ -71,6 +71,7 @@ const PROVIDER_MODELS = {
     { value: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (Recommended)' },
     { value: 'gemini-1.5-flash', label: 'Gemini 1.5 Flash' },
     { value: 'gemini-1.5-pro', label: 'Gemini 1.5 Pro' },
+    { value: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro (Vision)' },
   ],
   groq: [
     { value: 'llama-3.3-70b-versatile', label: 'Llama 3.3 70B (Ultra Fast)' },
@@ -1088,6 +1089,27 @@ function bindEvents() {
   }
   if ($btnManualAiScan) {
     $btnManualAiScan.addEventListener('click', handleManualAIScan);
+  }
+
+  // ─── PREMIUM UPGRADE HANDLERS ───
+  const $btnUpgradePro = document.getElementById('btn-upgrade-pro');
+  const $btnUpgradeYearly = document.getElementById('btn-upgrade-yearly');
+  const $btnBuyCredits = document.getElementById('btn-buy-credits');
+
+  if ($btnUpgradePro) {
+    $btnUpgradePro.addEventListener('click', () => {
+      chrome.tabs.create({ url: 'https://skiplazier.lemonsqueezy.com/checkout/buy/pro-monthly' });
+    });
+  }
+  if ($btnUpgradeYearly) {
+    $btnUpgradeYearly.addEventListener('click', () => {
+      chrome.tabs.create({ url: 'https://skiplazier.lemonsqueezy.com/checkout/buy/pro-yearly' });
+    });
+  }
+  if ($btnBuyCredits) {
+    $btnBuyCredits.addEventListener('click', () => {
+      chrome.tabs.create({ url: 'https://skiplazier.lemonsqueezy.com/checkout/buy/credit-pack-100' });
+    });
   }
 
   // Developer & Test Controls

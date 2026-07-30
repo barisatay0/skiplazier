@@ -1,4 +1,4 @@
-# StreamShield — AI Smart Skip & Filter
+# SkipLazier — AI Smart Skip & Filter
 
 A cross-browser (Chrome + Firefox) extension that automatically skips filler, gore, horror, and NSFW scenes on Netflix and YouTube. Take control of your viewing experience.
 
@@ -13,7 +13,7 @@ A cross-browser (Chrome + Firefox) extension that automatically skips filler, go
 - **Horror audio mute** — Temporarily mute audio during horror/gore segments
 - **Freemium usage tracking** — 15 free skips/month with premium upgrade CTA
 - **14 color themes** — Dark Neon, GitHub, YouTube, Netflix, Cyberpunk, Dracula, Nord, and more
-- **Time saved analytics** — Track how much time StreamShield has saved you
+- **Time saved analytics** — Track how much time SkipLazier has saved you
 
 ## Architecture
 

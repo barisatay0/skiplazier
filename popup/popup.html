@@ -126,11 +126,11 @@
       <section class="usage-section" id="usage-section" aria-label="Usage meter">
         <div class="usage-header">
           <span class="usage-label">AI Scans</span>
-          <span class="usage-count" id="usage-count">0 / 5 used</span>
+          <span class="usage-count" id="usage-count">0 / 15 used</span>
         </div>
         <div class="usage-bar-track">
           <div class="usage-bar-fill" id="usage-bar-fill" role="progressbar"
-               aria-valuenow="0" aria-valuemin="0" aria-valuemax="5"
+               aria-valuenow="0" aria-valuemin="0" aria-valuemax="15"
                style="width: 0%"></div>
         </div>
         <p class="usage-hint" id="usage-hint"></p>
@@ -329,7 +329,7 @@
           </label>
         </div>
         <button class="btn-secondary" id="btn-reset-ai-counter" type="button" style="margin-top: 8px; width: 100%;">
-          🔄 Reset AI Scan Counter (0 / 5)
+          🔄 Reset AI Scan Counter (0 / 15)
         </button>
       </div>
 
@@ -342,9 +342,47 @@
       </div>
     </section>
 
-    <!-- ─── PREMIUM CTA ─── -->
-    <section class="premium-section-inline" id="premium-section" aria-label="Premium feature">
-      <span class="premium-inline-text">⚡ Premium: Unlimited AI scans &amp; early access features</span>
+    <!-- ─── PREMIUM & PRICING ─── -->
+    <section class="premium-section" id="premium-section" aria-label="Premium plans">
+      <div class="premium-banner" id="premium-banner">
+        <div class="premium-badge" id="premium-badge">
+          <span class="premium-badge-icon">⚡</span>
+          <span class="premium-badge-text" id="premium-badge-text">Free Plan</span>
+        </div>
+        <div class="premium-plans">
+          <div class="plan-card plan-card-pro" id="plan-card-pro">
+            <div class="plan-header">
+              <span class="plan-name">Pro</span>
+              <span class="plan-price">$3.99<small>/mo</small></span>
+            </div>
+            <ul class="plan-features">
+              <li>✦ Unlimited AI scans</li>
+              <li>✦ Visual frame analysis</li>
+              <li>✦ Priority support</li>
+              <li>✦ Early access features</li>
+            </ul>
+            <button class="btn-upgrade" id="btn-upgrade-pro" type="button">Upgrade to Pro</button>
+            <button class="btn-upgrade-yearly" id="btn-upgrade-yearly" type="button">$29.99/yr (save 37%)</button>
+          </div>
+          <div class="plan-card plan-card-credits" id="plan-card-credits">
+            <div class="plan-header">
+              <span class="plan-name">Credits</span>
+              <span class="plan-price">$2.99<small>/100</small></span>
+            </div>
+            <ul class="plan-features">
+              <li>🎯 Pay per AI scan</li>
+              <li>🎯 No expiry</li>
+              <li>🎯 No subscription</li>
+            </ul>
+            <button class="btn-upgrade btn-credits" id="btn-buy-credits" type="button">Buy Credits</button>
+          </div>
+        </div>
+        <div class="credits-balance" id="credits-balance" style="display: none;">
+          <span class="credits-icon">🪙</span>
+          <span class="credits-count" id="credits-count">0</span>
+          <span class="credits-label">credits remaining</span>
+        </div>
+      </div>
     </section>
 
     <!-- ─── FOOTER ─── -->

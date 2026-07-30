@@ -100,6 +100,9 @@ export const MSG = {
   DELETE_AI_SEGMENT: 'DELETE_AI_SEGMENT',
   IMPORT_MAPS: 'IMPORT_MAPS',
   EXPORT_MAPS: 'EXPORT_MAPS',
+  EXTRACT_SUBTITLES: 'EXTRACT_SUBTITLES',
+  CAPTURE_FRAMES: 'CAPTURE_FRAMES',
+  ANALYSIS_TIER_UPDATE: 'ANALYSIS_TIER_UPDATE',
 };
 
 /** Default preferences (category defaults mirror CATEGORIES[x].defaultEnabled) */
@@ -164,7 +167,45 @@ export const SKIP_MODES = {
 
 /** Freemium limits */
 export const LIMITS = {
-  FREE_AI_SCANS_PER_MONTH: 5,
+  FREE_AI_SCANS_PER_MONTH: 15,
+};
+
+/** SponsorBlock API base URL (YouTube only) */
+export const SPONSORBLOCK_API = 'https://sponsor.ajay.app/api';
+
+/** Analysis tier configuration */
+export const ANALYSIS_CONFIG = {
+  /** Seconds between frame captures */
+  frameInterval: 5,
+  /** Maximum number of frames to capture per analysis */
+  maxFrames: 24,
+  /** Resolution for captured frames */
+  frameWidth: 480,
+  frameHeight: 270,
+  /** JPEG quality for frame compression (0-1) */
+  jpegQuality: 0.6,
+  /** Pixel value threshold below which a frame is considered 'black' (DRM) */
+  blackFrameThreshold: 10,
+  /** SponsorBlock category mapping to SkipLazier categories */
+  sponsorBlockCategoryMap: {
+    'sponsor': 'sponsor',
+    'intro': 'intro',
+    'outro': 'outro',
+    'selfpromo': 'filler',
+    'interaction': 'filler',
+    'preview': 'recap',
+    'music_offtopic': 'filler',
+    'filler': 'filler',
+  },
+};
+
+/** Subtitle CSS selectors for DRM platforms */
+export const SUBTITLE_SELECTORS = {
+  netflix: ['.player-timedtext span', '.player-timedtext-text-container span'],
+  amazon: ['.atvwebplayersdk-captions-text', '.atvwebplayersdk-captions-overlay span'],
+  disney: ['[data-testid="subtitle-text"]', '.subtitle-renderer span'],
+  crunchyroll: ['.vilosTextSubtitle span'],
+  generic: ['.captions-text span', '.subtitles span', '.subtitle span', '[class*="caption"] span', '[class*="subtitle"] span'],
 };
 
 /**

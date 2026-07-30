@@ -21,7 +21,9 @@ import {
   STORAGE_KEYS,
   DEFAULT_PREFS,
   PLATFORM_ADAPTERS,
-  GENERIC_ADAPTER
+  GENERIC_ADAPTER,
+  SUBTITLE_SELECTORS,
+  ANALYSIS_CONFIG,
 } from '../shared/constants.js';
 
 (function SkipLazierContentScript() {
@@ -317,10 +319,43 @@ import {
     }
   });
 
-  chrome.runtime.onMessage.addListener((message) => {
+  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (message?.type === MSG.PREFS_UPDATED && message.preferences) {
       prefs = { ...DEFAULT_PREFS, ...message.preferences };
       renderTimelineMarkers();
+    }
+
+    if (message?.type === MSG.EXTRACT_SUBTITLES) {
+      (async () => {
+        try {
+          const subtitles = await extractSubtitles();
+          const transcript = formatSubtitlesForAI(subtitles);
+          sendResponse({
+            success: subtitles.length > 0,
+            subtitles,
+            transcript,
+            count: subtitles.length,
+          });
+        } catch (err) {
+          sendResponse({ success: false, subtitles: [], transcript: '', error: err.message });
+        }
+      })();
+      return true; // Keep message channel open for async response
+    }
+
+    if (message?.type === MSG.CAPTURE_FRAMES) {
+      (async () => {
+        try {
+          const result = await captureFrames(
+            message.interval || ANALYSIS_CONFIG.frameInterval,
+            message.maxFrames || ANALYSIS_CONFIG.maxFrames
+          );
+          sendResponse(result);
+        } catch (err) {
+          sendResponse({ success: false, frames: [], error: err.message });
+        }
+      })();
+      return true; // Keep message channel open for async response
     }
   });
 
@@ -1404,6 +1439,232 @@ import {
         activeVideo = null;
       }
     }
+  }
+
+  // =========================================================================
+  // § 13.5 — SUBTITLE EXTRACTION & FRAME CAPTURE
+  // =========================================================================
+
+  /**
+   * Extract subtitles/captions from the active video.
+   * Tries multiple methods:
+   * 1. HTML5 TextTrack API (WebVTT <track> elements)
+   * 2. DOM-rendered subtitle elements (for DRM platforms like Netflix)
+   * @returns {Promise<Array<{start: number, end: number, text: string}>>}
+   */
+  async function extractSubtitles() {
+    const results = [];
+
+    // Method 1: HTML5 TextTrack API
+    if (activeVideo && activeVideo.textTracks) {
+      for (let i = 0; i < activeVideo.textTracks.length; i++) {
+        const track = activeVideo.textTracks[i];
+        if (track.kind === 'subtitles' || track.kind === 'captions') {
+          // Ensure track is loaded
+          if (track.mode === 'disabled') {
+            track.mode = 'hidden';
+          }
+
+          // Wait briefly for cues to load
+          await new Promise((r) => setTimeout(r, 500));
+
+          if (track.cues && track.cues.length > 0) {
+            for (let j = 0; j < track.cues.length; j++) {
+              const cue = track.cues[j];
+              results.push({
+                start: Math.round(cue.startTime * 10) / 10,
+                end: Math.round(cue.endTime * 10) / 10,
+                text: cue.text?.replace(/\n/g, ' ').trim() || '',
+              });
+            }
+            console.log(`[SkipLazier] Extracted ${results.length} subtitle cues via TextTrack API`);
+            return results;
+          }
+        }
+      }
+    }
+
+    // Method 2: DOM-rendered subtitle elements (Netflix, Amazon, etc.)
+    const platformId = adapter.id;
+    const selectorSets = [
+      ...(SUBTITLE_SELECTORS[platformId] || []),
+      ...SUBTITLE_SELECTORS.generic,
+    ];
+
+    // Collect visible subtitle text over a sampling window
+    const subtitleSamples = [];
+    const sampleDuration = 10000; // Sample for 10 seconds
+    const sampleInterval = 500;   // Check every 500ms
+    const startTime = Date.now();
+    const seenTexts = new Set();
+
+    while (Date.now() - startTime < sampleDuration) {
+      const currentTime = activeVideo?.currentTime || 0;
+
+      for (const selector of selectorSets) {
+        const elements = document.querySelectorAll(selector);
+        elements.forEach((el) => {
+          const text = el.textContent?.trim();
+          if (text && text.length > 1 && !seenTexts.has(text)) {
+            seenTexts.add(text);
+            subtitleSamples.push({
+              start: Math.round(currentTime * 10) / 10,
+              end: Math.round((currentTime + 2) * 10) / 10, // Estimate 2s duration
+              text,
+            });
+          }
+        });
+      }
+
+      await new Promise((r) => setTimeout(r, sampleInterval));
+    }
+
+    if (subtitleSamples.length > 0) {
+      console.log(`[SkipLazier] Extracted ${subtitleSamples.length} subtitle samples via DOM scraping`);
+    } else {
+      console.log('[SkipLazier] No subtitles found via TextTrack or DOM methods');
+    }
+
+    return subtitleSamples;
+  }
+
+  /**
+   * Format subtitle entries into a timestamped transcript string for AI analysis.
+   * @param {Array<{start: number, end: number, text: string}>} subtitles
+   * @returns {string}
+   */
+  function formatSubtitlesForAI(subtitles) {
+    if (!subtitles || subtitles.length === 0) return '';
+
+    return subtitles
+      .map((s) => {
+        const startMin = Math.floor(s.start / 60);
+        const startSec = Math.floor(s.start % 60);
+        return `[${String(startMin).padStart(2, '0')}:${String(startSec).padStart(2, '0')}] ${s.text}`;
+      })
+      .join('\n');
+  }
+
+  /**
+   * Capture video frames via canvas for visual AI analysis.
+   * Handles DRM detection (black frames) and CORS errors gracefully.
+   *
+   * @param {number} [interval=5] - Seconds between frame captures
+   * @param {number} [maxFrames=24] - Maximum number of frames to capture
+   * @returns {Promise<{success: boolean, frames: Array<{time: number, data: string}>, error?: string}>}
+   */
+  async function captureFrames(interval = ANALYSIS_CONFIG.frameInterval, maxFrames = ANALYSIS_CONFIG.maxFrames) {
+    if (!activeVideo) {
+      return { success: false, frames: [], error: 'No active video element' };
+    }
+
+    const duration = activeVideo.duration;
+    if (!duration || isNaN(duration) || duration <= 0) {
+      return { success: false, frames: [], error: 'Video duration unavailable' };
+    }
+
+    const canvas = document.createElement('canvas');
+    canvas.width = ANALYSIS_CONFIG.frameWidth;
+    canvas.height = ANALYSIS_CONFIG.frameHeight;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+
+    const frames = [];
+    let drmDetected = false;
+
+    // Calculate sample times evenly across the video
+    const totalSamples = Math.min(maxFrames, Math.floor(duration / interval));
+    const sampleTimes = [];
+    for (let i = 0; i < totalSamples; i++) {
+      sampleTimes.push(Math.min(i * interval + 2, duration - 1)); // Start 2s in, avoid last second
+    }
+
+    // Save original video state
+    const originalTime = activeVideo.currentTime;
+    const wasPaused = activeVideo.paused;
+    if (!wasPaused) activeVideo.pause();
+
+    try {
+      for (const time of sampleTimes) {
+        // Seek to target time
+        activeVideo.currentTime = time;
+        await new Promise((resolve) => {
+          const onSeeked = () => {
+            activeVideo.removeEventListener('seeked', onSeeked);
+            resolve();
+          };
+          activeVideo.addEventListener('seeked', onSeeked);
+          // Timeout fallback
+          setTimeout(resolve, 2000);
+        });
+
+        // Small delay for frame to render
+        await new Promise((r) => setTimeout(r, 100));
+
+        try {
+          // Draw video to canvas
+          ctx.drawImage(activeVideo, 0, 0, ANALYSIS_CONFIG.frameWidth, ANALYSIS_CONFIG.frameHeight);
+
+          // Check for DRM black frame
+          const imageData = ctx.getImageData(0, 0, ANALYSIS_CONFIG.frameWidth, ANALYSIS_CONFIG.frameHeight);
+          const pixels = imageData.data;
+          let totalBrightness = 0;
+          const samplePixels = Math.min(1000, pixels.length / 4);
+          const step = Math.floor(pixels.length / 4 / samplePixels);
+
+          for (let p = 0; p < samplePixels; p++) {
+            const idx = p * step * 4;
+            totalBrightness += (pixels[idx] + pixels[idx + 1] + pixels[idx + 2]) / 3;
+          }
+          const avgBrightness = totalBrightness / samplePixels;
+
+          if (avgBrightness < ANALYSIS_CONFIG.blackFrameThreshold) {
+            // DRM-protected content — canvas returns black
+            console.warn('[SkipLazier] Black frame detected (possible DRM). Aborting frame capture.');
+            drmDetected = true;
+            break;
+          }
+
+          // Convert to base64 JPEG
+          const dataUrl = canvas.toDataURL('image/jpeg', ANALYSIS_CONFIG.jpegQuality);
+          const base64 = dataUrl.replace(/^data:image\/jpeg;base64,/, '');
+
+          frames.push({
+            time: Math.round(time),
+            data: base64,
+          });
+
+        } catch (canvasErr) {
+          if (canvasErr.name === 'SecurityError') {
+            console.warn('[SkipLazier] Canvas tainted (CORS). Aborting frame capture.');
+            drmDetected = true;
+            break;
+          }
+          console.warn(`[SkipLazier] Frame capture error at ${time}s:`, canvasErr.message);
+          // Continue to next frame
+        }
+      }
+    } finally {
+      // Restore original video state
+      activeVideo.currentTime = originalTime;
+      if (!wasPaused) {
+        try { activeVideo.play(); } catch { /* ignore autoplay restrictions */ }
+      }
+    }
+
+    if (drmDetected && frames.length === 0) {
+      return {
+        success: false,
+        frames: [],
+        error: 'DRM-protected content detected. Frame capture unavailable.',
+      };
+    }
+
+    console.log(`[SkipLazier] Captured ${frames.length} frames (DRM: ${drmDetected})`);
+    return {
+      success: frames.length > 0,
+      frames,
+      error: drmDetected ? 'Partial capture — some frames blocked by DRM' : undefined,
+    };
   }
 
   // =========================================================================
