@@ -1,6 +1,6 @@
 {
   "name": "skiplazier",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "SkipLazier — Smart video skipper for any platform. Skip intros, recaps, filler, sponsors, and more.",
   "type": "module",
   "scripts": {

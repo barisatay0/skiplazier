@@ -30,6 +30,25 @@
   </div>
 
   <main>
+    <!-- ─── WELCOME: shown once ─── -->
+    <section class="panel" id="welcome" hidden>
+      <h2 class="big">What should SkipLazier do for you?</h2>
+      <label class="card choice"><input type="checkbox" value="youtube" checked /><span class="row-text">
+        <span class="row-title">Skip sponsors and filler on YouTube</span>
+        <span class="row-sub">With times submitted by other viewers</span></span></label>
+      <label class="card choice"><input type="checkbox" value="series" checked /><span class="row-text">
+        <span class="row-title">Skip intros and recaps of series</span>
+        <span class="row-sub">On Netflix, Prime Video, Disney+ and others</span></span></label>
+      <label class="card choice"><input type="checkbox" value="next" /><span class="row-text">
+        <span class="row-title">Go straight to the next episode</span>
+        <span class="row-sub">Skips the credits when the site offers it</span></span></label>
+      <label class="card choice"><input type="checkbox" value="sensitive" /><span class="row-text">
+        <span class="row-title">Hide gore, horror and explicit scenes</span>
+        <span class="row-sub">Where such scenes are known. Not a guarantee for children.</span></span></label>
+      <button class="btn primary" id="btn-start" type="button">Start</button>
+      <p class="hint">You can change all of this under Filters.</p>
+    </section>
+
     <!-- ─── VIDEO: what happens in the video of this tab ─── -->
     <section class="panel" id="tab-video" role="tabpanel" aria-labelledby="for-video">
       <div class="empty" id="no-video" hidden>
@@ -52,10 +71,13 @@
         <div class="actions">
           <button class="btn" id="btn-show-form" type="button" aria-expanded="false" aria-controls="custom-skip-form">Add a skip</button>
           <button class="btn" id="btn-ai-scan" type="button">Scan with AI</button>
+          <button class="btn" id="btn-share" type="button">Share</button>
         </div>
         <p class="hint" id="scan-hint" role="status"></p>
 
         <form class="card form" id="custom-skip-form" hidden novalidate>
+          <button class="btn" id="btn-mark" type="button">Mark it while I watch</button>
+          <p class="hint">Or press Shift+A on the video, once where the part starts and once where it ends.</p>
           <div class="pair">
             <div class="field">
               <label for="custom-start">From</label>
@@ -82,33 +104,38 @@
           </div>
           <p class="error" id="custom-error" role="alert" hidden></p>
           <button class="btn primary" id="btn-add-segment" type="submit">Save skip</button>
-          <p class="hint">You can close this window between the two times. What you entered stays.</p>
         </form>
+
+        <details class="card" id="source-rule">
+          <summary><span class="clip" id="source-name"></span><span class="value" id="value-source"></span></summary>
+          <label class="row">
+            <span class="row-text">
+              <span class="row-title">Never skip here</span>
+              <span class="row-sub">For creators you want to support, for example</span>
+            </span>
+            <input class="switch" type="checkbox" id="rule-off" />
+          </label>
+          <div class="row">
+            <label class="row-text" for="rule-start"><span class="row-title">Always skip the first</span></label>
+            <input type="number" id="rule-start" min="0" max="600" /><span class="row-value">seconds</span>
+          </div>
+          <div class="row">
+            <label class="row-text" for="rule-end"><span class="row-title">Always skip the last</span></label>
+            <input type="number" id="rule-end" min="0" max="600" /><span class="row-value">seconds</span>
+          </div>
+        </details>
       </div>
     </section>
 
     <!-- ─── FILTERS: what to skip, and how ─── -->
     <section class="panel" id="tab-filters" role="tabpanel" aria-labelledby="for-filters" hidden>
-      <fieldset class="segmented">
-        <legend>When a part comes up</legend>
-        <label><input type="radio" name="skipMode" value="auto" id="mode-auto" /><span>Skip it</span></label>
-        <label><input type="radio" name="skipMode" value="prompt" id="mode-prompt" /><span>Ask me first</span></label>
-      </fieldset>
-      <p class="hint">On the video, press <kbd>U</kbd> to undo a skip and <kbd>Shift</kbd> <kbd>S</kbd> to accept one.</p>
+      <p class="hint" id="shortcut-hint">On the video: U undoes a skip, Shift+S accepts one, Shift+A marks a new part.</p>
 
       <h2>Pacing</h2>
       <div class="card rows" id="filters-pacing"></div>
 
       <h2>Sensitive scenes</h2>
-      <div class="card rows" id="filters-sensitive">
-        <label class="row">
-          <span class="row-text">
-            <span class="row-title">Mute gore and horror</span>
-            <span class="row-sub">For scenes you have not set to skip</span>
-          </span>
-          <input class="switch" type="checkbox" id="toggle-mute" data-pref="muteJumpscares" />
-        </label>
-      </div>
+      <div class="card rows" id="filters-sensitive"></div>
     </section>
 
     <!-- ─── STATS ─── -->
@@ -128,7 +155,15 @@
     <!-- ─── SETTINGS ─── -->
     <section class="panel" id="tab-settings" role="tabpanel" aria-labelledby="for-settings" hidden>
       <details class="card">
-        <summary><span>Theme</span><span class="value" id="value-theme"></span></summary>
+        <summary><span>Appearance</span><span class="value" id="value-theme"></span></summary>
+        <div class="field">
+          <label for="language">Language</label>
+          <select id="language">
+            <option value="auto">Same as the browser</option>
+            <option value="en">English</option>
+            <option value="tr">Türkçe</option>
+          </select>
+        </div>
         <div class="themes" id="theme-list" role="radiogroup" aria-label="Theme"></div>
       </details>
 
@@ -178,21 +213,47 @@
           <button class="btn" id="btn-test-ai-key" type="button">Test connection</button>
           <button class="btn primary" id="btn-save-ai-settings" type="button">Save</button>
         </div>
-        <div id="usage-section">
-          <div class="meter" id="usage-meter" role="progressbar" aria-label="AI scans used" aria-valuemin="0"><i id="usage-bar-fill"></i></div>
-          <p class="hint" id="usage-hint"></p>
+        <div class="row">
+          <label class="row-text" for="auto-limit"><span class="row-title">Automatic scans per month</span>
+            <span class="row-sub" id="usage-hint"></span></label>
+          <input type="number" id="auto-limit" min="0" max="1000" />
         </div>
       </details>
 
       <details class="card">
-        <summary><span>YouTube community skips</span><span class="value" id="value-sponsorblock"></span></summary>
+        <summary><span>Where skips come from</span><span class="value" id="value-sources"></span></summary>
         <label class="row">
           <span class="row-text">
-            <span class="row-title">Use SponsorBlock</span>
-            <span class="row-sub">Times submitted by viewers. Only a short hash of the video ID is sent.</span>
+            <span class="row-title">Skip buttons of the site</span>
+            <span class="row-sub">Presses “Skip intro” for you on Netflix, Prime Video, Disney+, Crunchyroll, HBO Max and Paramount+</span>
+          </span>
+          <input class="switch" type="checkbox" id="toggle-buttons" data-pref="useSkipButtons" />
+        </label>
+        <label class="row">
+          <span class="row-text">
+            <span class="row-title">Chapter titles</span>
+            <span class="row-sub">YouTube chapters named Sponsor, Intro or Outro</span>
+          </span>
+          <input class="switch" type="checkbox" id="toggle-chapters" data-pref="useChapters" />
+        </label>
+        <label class="row">
+          <span class="row-text">
+            <span class="row-title">SponsorBlock</span>
+            <span class="row-sub">Times submitted by YouTube viewers. Only a short hash of the video ID is sent.</span>
           </span>
           <input class="switch" type="checkbox" id="toggle-sponsorblock" data-pref="useSponsorBlock" />
         </label>
+        <p class="hint"><a href="https://sponsor.ajay.app/" target="_blank" rel="noopener">About SponsorBlock and its data</a></p>
+      </details>
+
+      <details class="card" id="settings-lists">
+        <summary><span>Lists and codes from others</span><span class="value" id="value-lists"></span></summary>
+        <p class="hint">Add the address of a skip list, or paste a code someone shared for a video. Lists update once a day.</p>
+        <form class="with-button" id="list-form">
+          <input type="text" id="list-url" aria-label="Address or code" placeholder="https://… or skiplazier:…" autocomplete="off" />
+          <button class="btn-now" id="btn-add-list" type="submit">Add</button>
+        </form>
+        <ul class="rows" id="lists"></ul>
       </details>
 
       <details class="card">
@@ -221,18 +282,6 @@
           <button class="btn" id="btn-export-maps" type="button">Export all</button>
           <input type="file" id="import-file" accept=".json" hidden />
         </div>
-      </details>
-
-      <details class="card" id="dev-controls">
-        <summary><span>Developer</span></summary>
-        <label class="row">
-          <span class="row-text">
-            <span class="row-title">No AI scan limit</span>
-            <span class="row-sub">Ignores the monthly limit while testing</span>
-          </span>
-          <input class="switch" type="checkbox" id="toggle-dev-unlimited" />
-        </label>
-        <button class="btn" id="btn-reset-ai-counter" type="button">Reset scan counter</button>
       </details>
 
       <!-- Paid plans: hidden until PREMIUM_CONFIG.enabled -->

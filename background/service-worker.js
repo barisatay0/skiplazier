@@ -26,6 +26,9 @@ import {
   getCachedSponsorBlock,
   cacheSponsorBlock,
   getHiddenSegments,
+  getUsage,
+  getLists,
+  saveList,
   migrateFromLegacyStorage,
   removeLegacySponsorBlockMaps,
   DEFAULT_PREFS,
@@ -37,6 +40,7 @@ import {
   determineTier,
 } from '../shared/analysis-tiers.js';
 import { PROVIDERS, callAI, isAIConfigured } from '../shared/ai-providers.js';
+import { LIST_MAX_AGE_MS, fetchList, normalizeListUrl } from '../shared/lists.js';
 import { fitTranscript, mergeSegments, parseAIJson, sanitizeSegments, segmentId } from '../shared/segments.js';
 
 import bundledMaps from '../data/skip-maps.json';
@@ -74,10 +78,10 @@ async function askPlayer(target, message) {
 async function runAnalysis({ platform, videoId, title }, target, { captureFrames }) {
   const settings = await getAISettings();
   if (!isAIConfigured(settings)) {
-    throw new Error('AI API Key is missing. Configure it in Extension Popup -> Settings.');
+    throw new Error('Add an API key in Settings first.');
   }
   if ((await checkAILimit()).aiLimitReached) {
-    throw new Error('Free AI scan limit reached for this month.');
+    throw new Error('All AI scans of this month are used.');
   }
   const provider = PROVIDERS[settings.provider];
 
@@ -149,6 +153,7 @@ async function shouldAutoAnalyze(key) {
   const settings = await getAISettings();
   if (!settings.enabled || !settings.autoAnalyze || !isAIConfigured(settings)) return false;
   if (Date.now() - (failedAnalyses.get(key) || 0) < FAILURE_COOLDOWN_MS) return false;
+  if (settings.provider !== 'local' && (await getUsage()).aiScanCount >= settings.autoLimit) return false;
   return !(await checkAILimit()).aiLimitReached;
 }
 
@@ -178,7 +183,26 @@ async function setTabBadge(tabId, count) {
 // Skip-Map Lookup
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** Community segments for a YouTube video, minus the ones the user removed. */
+/** Refresh lists older than a day in the background; the lookup does not wait for it. */
+let refreshingLists = false;
+async function refreshLists(lists) {
+  if (refreshingLists) return;
+  refreshingLists = true;
+  try {
+    for (const [url, list] of Object.entries(lists)) {
+      if (Date.now() - Math.max(list.updatedAt, list.triedAt || 0) < LIST_MAX_AGE_MS) continue;
+      const next = await fetchList(url).catch((err) => {
+        console.warn(`[SkipLazier] Could not refresh ${url}:`, err.message);
+        return { ...list, triedAt: Date.now() }; // Keep the old copy and try again tomorrow
+      });
+      await saveList(url, next, { onlyIfPresent: true });
+    }
+  } finally {
+    refreshingLists = false;
+  }
+}
+
+/** Community segments for a YouTube video. */
 async function getCommunitySegments(videoId) {
   let segments = await getCachedSponsorBlock(videoId);
   if (!segments) {
@@ -190,8 +214,7 @@ async function getCommunitySegments(videoId) {
       return [];
     }
   }
-  const hidden = await getHiddenSegments(`youtube:${videoId}`);
-  return segments.filter((seg) => !hidden.includes(segmentId(seg)));
+  return segments;
 }
 
 /**
@@ -202,17 +225,24 @@ async function getCommunitySegments(videoId) {
 async function lookupSkipMap(platform, videoId) {
   const key = `${platform}:${videoId}`;
   const prefs = await getPreferences();
-  const [imported, custom, ai, community] = await Promise.all([
+  const [imported, custom, ai, lists, hidden, community] = await Promise.all([
     getImportedMaps(),
     getCustomSkipMaps(),
     getAIMaps(),
+    getLists(),
+    getHiddenSegments(key),
     platform === 'youtube' && prefs.enabled && prefs.useSponsorBlock ? getCommunitySegments(videoId) : [],
   ]);
 
   const entries = { bundled: bundledMaps[key], imported: imported[key], custom: custom[key], ai: ai[key] };
-  const sources = Object.entries({ ...entries, sponsorblock: { segments: community } })
-    .filter(([, entry]) => entry?.segments?.length)
-    .map(([source, entry]) => ({ source, segments: entry.segments }));
+  refreshLists(lists);
+  // Segments from others cannot be deleted at their source, only hidden here
+  const visible = (segments) => segments.filter((seg) => !hidden.includes(segmentId(seg)));
+  const sources = [
+    ...Object.entries(entries).map(([source, entry]) => ({ source, segments: entry?.segments || [] })),
+    ...Object.values(lists).map(({ name, maps }) => ({ source: 'list', name, segments: visible(maps[key]?.segments || []) })),
+    { source: 'sponsorblock', segments: visible(community) },
+  ].filter(({ segments }) => segments.length);
 
   const known = sources.length > 0;
   const title = Object.values(entries).find((entry) => entry?.title)?.title || '';
@@ -221,6 +251,7 @@ async function lookupSkipMap(platform, videoId) {
       ? { platform, videoId, title, segments: mergeSegments(sources.flatMap((s) => s.segments)) }
       : null,
     sources,
+    hidden,
     autoAnalyze: !known && !ai[key] && prefs.enabled && (await shouldAutoAnalyze(key)),
   };
 }
@@ -293,6 +324,14 @@ const handlers = {
     }
     const skipMap = await saveCustomSegment(message.platform, message.videoId, segment, message.title);
     return { success: true, skipMap };
+  },
+
+  /** Subscribe to a list of skips published at an address. */
+  async [MSG.ADD_LIST]({ url: text }) {
+    const url = normalizeListUrl(String(text || ''));
+    const list = await fetchList(url);
+    await saveList(url, list);
+    return { success: true, name: list.name, count: Object.keys(list.maps).length };
   },
 
   async [MSG.TEST_AI_KEY]({ settings }) {

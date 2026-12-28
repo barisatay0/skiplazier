@@ -5,7 +5,7 @@
  * Every switch is saved at once; storage changes flow back into the page.
  */
 
-import { CATEGORIES, CATEGORY_IDS, DEFAULT_PREFS, MSG, STORAGE_KEYS, PREMIUM_CONFIG } from '../shared/constants.js';
+import { CATEGORIES, CATEGORY_IDS, DEFAULT_AI_SETTINGS, DEFAULT_PREFS, MSG, STORAGE_KEYS, PREMIUM_CONFIG } from '../shared/constants.js';
 import {
   getPreferences,
   setPreferences,
@@ -26,11 +26,18 @@ import {
   importMaps,
   exportMaps,
   checkAILimit,
-  resetAIScanUsage,
+  getUsage,
+  getSourceRules,
+  setSourceRule,
+  getLists,
+  deleteList,
   browserAPI
 } from '../shared/storage-utils.js';
 import { PROVIDERS, isAIConfigured } from '../shared/ai-providers.js';
-import { formatDuration, formatTimestamp, parseTimeToSeconds } from '../shared/segments.js';
+import { ACTIONS, actionFor, normalizePrefs } from '../shared/preferences.js';
+import { decodeShareCode, encodeShareCode } from '../shared/lists.js';
+import { formatDuration, setLanguage, t, translatePage } from '../shared/i18n.js';
+import { formatTimestamp, parseTimeToSeconds, unionSegments } from '../shared/segments.js';
 import { THEMES, getTheme, themeVars } from '../shared/themes.js';
 import { getCheckoutUrl } from '../shared/license.js';
 
@@ -72,7 +79,7 @@ const iconButton = (markup, label, onclick) =>
   h('button', { class: 'icon-btn', type: 'button', title: label, 'aria-label': label, onclick }, svg(markup));
 
 const catColor = (id) => `--cat:${CATEGORIES[id].color}`;
-const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+const parts = (n) => t(n === 1 ? '{n} part' : '{n} parts', { n });
 
 let noticeTimer = null;
 
@@ -80,7 +87,7 @@ let noticeTimer = null;
 function notify(text, { error = false, action, onAction } = {}) {
   $('notice-text').textContent = text;
   $('notice').classList.toggle('error', error);
-  $('notice-action').textContent = action || 'Close';
+  $('notice-action').textContent = action || t('Close');
   $('notice-action').onclick = () => {
     $('notice').hidden = true;
     onAction?.();
@@ -97,7 +104,7 @@ async function attempt(failure, action) {
     return await action();
   } catch (err) {
     console.error(`[SkipLazier] ${failure}`, err);
-    notify(`${failure} ${err.message}`, { error: true });
+    notify(`${failure} ${t(err.message)}`, { error: true });
   }
 }
 
@@ -105,7 +112,7 @@ async function attempt(failure, action) {
    State
    ────────────────────────────────────────── */
 
-let prefs = { ...DEFAULT_PREFS };
+let prefs = normalizePrefs();
 
 /** Tab the popup was opened on, and the video it plays (null when there is none) */
 let tabId = null;
@@ -119,6 +126,9 @@ const streamKey = () => `${stream.platform}:${stream.videoId}`;
 
 const SOURCES = {
   bundled: { text: 'Bundled' },
+  chapters: { text: 'Chapter title', remove: (seg) => hideSegment(streamKey(), seg) },
+  rule: { text: 'Your rule here' },
+  list: { text: 'List', remove: (seg) => hideSegment(streamKey(), seg) },
   custom: { text: 'Added by you', remove: (seg, i) => deleteCustomSegment(stream.platform, stream.videoId, i) },
   ai: { text: 'AI', remove: (seg, i) => deleteAISegment(stream.platform, stream.videoId, i) },
   imported: { text: 'Imported', remove: (seg, i) => deleteImportedSegment(streamKey(), i) },
@@ -127,10 +137,10 @@ const SOURCES = {
 
 /** Delete rules, with a way back. */
 async function removeWithUndo(message, remove) {
-  await attempt('Could not remove it.', async () => {
+  await attempt(t('Could not remove it.'), async () => {
     const restore = await snapshotMaps();
     await remove();
-    notify(message, { action: 'Undo', onAction: () => attempt('Could not undo.', restore) });
+    notify(message, { action: t('Undo'), onAction: () => attempt(t('Could not undo.'), restore) });
   });
 }
 
@@ -147,7 +157,9 @@ async function syncStream() {
   const info = await askTab({ type: MSG.GET_STREAM_INFO });
   const next = info?.videoId ? info : null;
   const changed = !next || !stream || next.videoId !== stream.videoId || next.platform !== stream.platform;
-  const lengthChanged = next?.duration !== stream?.duration;
+  const lengthChanged = next?.duration !== stream?.duration ||
+    JSON.stringify(next?.localSegments) !== JSON.stringify(stream?.localSegments);
+  const sourceChanged = next?.source?.key !== stream?.source?.key;
   if (!next && !stream && !$('no-video').hidden) return;
 
   stream = next;
@@ -156,12 +168,14 @@ async function syncStream() {
   if (!stream) return;
 
   $('video-title').textContent = stream.title;
-  $('video-source').textContent = stream.platformLabel;
+  $('video-source').textContent =
+    [stream.platformLabel, stream.source?.kind === 'channel' && stream.source.label].filter(Boolean).join(' · ');
+  if (changed || sourceChanged) renderSourceRule();
   if (changed) {
     $('scan-hint').textContent = '';
     await Promise.all([loadSegments(), restoreDraft()]);
   } else if (lengthChanged) {
-    renderSegments();
+    await loadSegments();
   }
   updatePlayhead();
 }
@@ -175,10 +189,13 @@ async function loadSegments() {
   if (!stream || streamKey() !== key) return;
   if (response?.error) console.error('[SkipLazier] Could not load the parts of this video:', response.error);
 
-  merged = response?.skipMap?.segments || [];
-  rows = (response?.sources || [])
-    .flatMap(({ source, segments }) => segments.map((seg, index) => ({ seg, index, source: SOURCES[source] })))
-    .sort((a, b) => a.seg.startTime - b.seg.startTime);
+  const local = stream.localSegments || [];
+  merged = [...(response?.skipMap?.segments || []), ...local];
+  rows = [
+    ...(response?.sources || []).flatMap(({ source, name, segments }) =>
+      segments.map((seg, index) => ({ seg, index, source: SOURCES[source], name }))),
+    ...local.map((seg) => ({ seg, index: 0, source: SOURCES[seg.source] })),
+  ].sort((a, b) => a.seg.startTime - b.seg.startTime);
   renderSegments();
 }
 
@@ -193,15 +210,20 @@ function coveredTime(segments) {
   return total;
 }
 
+/** Whether the segment is skipped without a question. */
+const isSkipped = (seg) => actionFor(seg, prefs) === 'skip' && seg.confidence !== 'low';
+
 function summaryText() {
-  const active = merged.filter((seg) => prefs[seg.category]);
-  if (!prefs.enabled) return 'SkipLazier is off, so this video plays in full.';
-  if (rows.length === 0) return 'Nothing to skip is known for this video yet.';
-  if (active.length === 0) return `${plural(rows.length, 'part')} found, in categories you have turned off.`;
-  const time = formatDuration(coveredTime(active));
-  return prefs.skipMode === 'prompt'
-    ? `You will be asked about ${plural(active.length, 'part')}, ${time} in total.`
-    : `${plural(active.length, 'part')} to skip, saving you ${time}.`;
+  if (!prefs.enabled) return t('SkipLazier is off, so this video plays in full.');
+  if (sourceRule().off) return t('Nothing is skipped here, as you wished.');
+  if (rows.length === 0) return t('Nothing to skip is known for this video yet.');
+  const active = merged.filter((seg) => actionFor(seg, prefs) !== 'off');
+  if (active.length === 0) return t('{parts} found, in categories you have turned off.', { parts: parts(rows.length) });
+  const skipped = active.filter(isSkipped);
+  const others = active.length - skipped.length;
+  if (skipped.length === 0) return t('{parts} to handle as you set.', { parts: parts(others) });
+  const text = t('{parts} to skip, saving you {time}.', { parts: parts(skipped.length), time: formatDuration(coveredTime(skipped)) });
+  return others ? `${text} ${t('{n} more to handle.', { n: others })}` : text;
 }
 
 function renderSegments() {
@@ -212,19 +234,24 @@ function renderSegments() {
   $('time-end').textContent = duration ? formatTimestamp(duration) : '';
   $('timeline').replaceChildren(
     ...(duration ? rows : []).map(({ seg }) => h('i', {
-      class: prefs[seg.category] ? null : 'off',
+      class: actionFor(seg, prefs) === 'off' ? 'off' : null,
       style: `${catColor(seg.category)};left:${(seg.startTime / duration) * 100}%;width:${((Math.min(seg.endTime, duration) - seg.startTime) / duration) * 100}%`,
-      title: `${CATEGORIES[seg.category].label} ${formatTimestamp(seg.startTime)}–${formatTimestamp(seg.endTime)}`,
+      title: `${t(CATEGORIES[seg.category].label)} ${formatTimestamp(seg.startTime)}–${formatTimestamp(seg.endTime)}`,
     })),
     h('i', { class: 'playhead', id: 'playhead' })
   );
   updatePlayhead();
 
-  $('segment-list').replaceChildren(...rows.map(({ seg, index, source }) => {
-    const { label } = CATEGORIES[seg.category];
-    const on = prefs[seg.category];
+  $('btn-share').hidden = rows.length === 0;
+  $('segment-list').replaceChildren(...rows.map(({ seg, index, source, name }) => {
+    const label = t(CATEGORIES[seg.category].label);
+    const action = actionFor(seg, prefs);
+    const on = action !== 'off';
     const start = formatTimestamp(seg.startTime);
-    const details = [source.text, seg.confidence === 'low' && 'asks first', seg.label].filter(Boolean).join(' · ');
+    const shownAction = action === 'skip' && seg.confidence === 'low' ? 'ask' : action;
+    const details = [
+      on && shownAction !== 'skip' && t(ACTION_LABELS[shownAction]), name || t(source.text), seg.label && t(seg.label),
+    ].filter(Boolean).join(' · ');
     return h('li', { class: `row${on ? '' : ' off'}`, style: catColor(seg.category) },
       h('span', { class: 'chip' }),
       h('span', { class: 'row-text' },
@@ -232,12 +259,12 @@ function renderSegments() {
         h('span', { class: 'row-sub clip', title: details }, details)),
       h('span', { class: 'row-value' }, `${start}–${formatTimestamp(seg.endTime)}`),
       !on && h('button', {
-        class: 'small-btn', type: 'button', 'aria-label': `Turn on ${label}`,
-        onclick: () => savePrefs({ [seg.category]: true }),
-      }, 'Turn on'),
-      iconButton(PLAY_ICON, `Watch from ${start}`, () => askTab({ type: MSG.JUMP_TO, videoId: stream.videoId, time: seg.startTime })),
-      source.remove && iconButton(REMOVE_ICON, `Remove ${label} at ${start}`, () =>
-        removeWithUndo(`${label} at ${start} removed.`, () => source.remove(seg, index))));
+        class: 'small-btn', type: 'button', 'aria-label': t('Turn on {name}', { name: label }),
+        onclick: () => savePrefs({ [seg.category]: 'skip' }),
+      }, t('Turn on')),
+      iconButton(PLAY_ICON, t('Watch from {time}', { time: start }), () => askTab({ type: MSG.JUMP_TO, videoId: stream.videoId, time: seg.startTime })),
+      source.remove && iconButton(REMOVE_ICON, t('Remove {name} at {time}', { name: label, time: start }), () =>
+        removeWithUndo(t('{name} at {time} removed.', { name: label, time: start }), () => source.remove(seg, index))));
   }));
 }
 
@@ -249,6 +276,43 @@ function updatePlayhead() {
     playhead.style.left = `${(currentTime / duration) * 100}%`;
   }
   if (currentTime !== undefined) $('time-now').textContent = formatTimestamp(currentTime);
+}
+
+/* ─── Rule for this channel or site ─── */
+
+let sourceRules = {};
+const sourceRule = () => (stream?.source && sourceRules[stream.source.key]) || {};
+
+function renderSourceRule() {
+  const source = stream?.source;
+  $('source-rule').hidden = !source;
+  if (!source) return;
+  const { off, start = 0, end = 0 } = sourceRule();
+  $('source-name').textContent = t('Only for {name}', { name: source.label });
+  $('value-source').textContent = off ? t('Never skips')
+    : [start && t('first {n} s', { n: start }), end && t('last {n} s', { n: end })].filter(Boolean).join(', ');
+  $('rule-off').checked = Boolean(off);
+  if (document.activeElement !== $('rule-start')) $('rule-start').value = start;
+  if (document.activeElement !== $('rule-end')) $('rule-end').value = end;
+}
+
+function saveSourceRule() {
+  const seconds = (id) => Math.min(600, Math.max(0, Math.round(Number($(id).value) || 0)));
+  const { key, label } = stream.source;
+  attempt(t('Could not save the setting.'), () =>
+    setSourceRule(key, label, { off: $('rule-off').checked, start: seconds('rule-start'), end: seconds('rule-end') }));
+}
+
+/* ─── Share ─── */
+
+async function handleShare() {
+  await attempt(t('Could not copy the code.'), async () => {
+    // Only what belongs to the video: personal channel rules stay private
+    const segments = unionSegments([], rows.filter(({ source }) => source !== SOURCES.rule).map(({ seg }) => seg));
+    if (segments.length === 0) throw new Error('There is nothing to share.');
+    await navigator.clipboard.writeText(encodeShareCode(streamKey(), stream.title, segments));
+    notify(t('Code copied. Others paste it under Settings, Lists and codes.'));
+  });
 }
 
 /* ─── Add a skip ─── */
@@ -297,12 +361,12 @@ async function handleCustomSkipSubmit(e) {
   const endTime = parseTimeToSeconds($('custom-end').value);
   const category = $('custom-category').value;
 
-  if (isNaN(startTime)) return showFormError('Enter a start time like 1:30.', ['custom-start']);
-  if (isNaN(endTime)) return showFormError('Enter an end time like 2:15.', ['custom-end']);
-  if (endTime <= startTime) return showFormError('The end has to be later than the start.', ['custom-end']);
+  if (isNaN(startTime)) return showFormError(t('Enter a start time like 1:30.'), ['custom-start']);
+  if (isNaN(endTime)) return showFormError(t('Enter an end time like 2:15.'), ['custom-end']);
+  if (endTime <= startTime) return showFormError(t('The end has to be later than the start.'), ['custom-end']);
   showFormError('');
 
-  await attempt('Could not save the skip.', async () => {
+  await attempt(t('Could not save the skip.'), async () => {
     const { platform, videoId, title } = stream;
     const response = await browserAPI.runtime.sendMessage({
       type: MSG.SAVE_CUSTOM_SEGMENT, platform, videoId, title,
@@ -313,9 +377,13 @@ async function handleCustomSkipSubmit(e) {
     await browserAPI.storage.session.remove(DRAFT_KEY);
     for (const id of ['custom-start', 'custom-end', 'custom-label']) $(id).value = '';
     showForm(false);
-    const { label } = CATEGORIES[category];
-    if (prefs[category]) notify(`${label} at ${formatTimestamp(startTime)} saved.`);
-    else notify(`Saved, but ${label} is turned off.`, { action: 'Turn on', onAction: () => savePrefs({ [category]: true }) });
+    const name = t(CATEGORIES[category].label);
+    if (prefs[category] !== 'off') notify(t('{name} at {time} saved.', { name, time: formatTimestamp(startTime) }));
+    else {
+      notify(t('Saved, but {name} is turned off.', { name }), {
+        action: t('Turn on'), onAction: () => savePrefs({ [category]: 'skip' }),
+      });
+    }
   });
 }
 
@@ -327,30 +395,32 @@ async function handleScan() {
     selectTab('settings');
     $('settings-ai').open = true;
     $('ai-api-key').focus();
-    notify('Add an API key first, or choose a model on your computer.');
+    notify(t('Add an API key first, or choose a model on your computer.'));
     return;
   }
 
   const { platform, videoId, title } = stream;
   const button = $('btn-ai-scan');
   button.disabled = true;
-  button.textContent = 'Scanning…';
-  $('scan-hint').textContent = 'This can take a minute. The picture may jump while it is being read.';
+  button.textContent = t('Scanning…');
+  $('scan-hint').textContent = t('This can take a minute. The picture may jump while it is being read.');
   try {
     const response = await browserAPI.runtime.sendMessage({ type: MSG.ANALYZE_WITH_AI, tabId, platform, videoId, title });
     if (!response?.skipMap) throw new Error(response?.error || 'The extension did not answer.');
     const { segments, confidence } = response.skipMap;
-    if (segments.length === 0) $('scan-hint').textContent = 'Scan finished: nothing to skip in this video.';
+    if (segments.length === 0) $('scan-hint').textContent = t('Scan finished: nothing to skip in this video.');
     else {
-      $('scan-hint').textContent = `The scan found ${plural(segments.length, 'part')}.${
-        confidence === 'low' ? ' They are guesses from the title, so you will be asked before each one.' : ''}`;
+      $('scan-hint').textContent = [
+        t('The scan found {parts}.', { parts: parts(segments.length) }),
+        confidence === 'low' && t('They are guesses from the title, so you will be asked before each one.'),
+      ].filter(Boolean).join(' ');
     }
   } catch (err) {
     $('scan-hint').textContent = '';
-    notify(`The scan failed. ${err.message}`, { error: true });
+    notify(`${t('The scan failed.')} ${t(err.message)}`, { error: true });
   } finally {
     button.disabled = false;
-    button.textContent = 'Scan with AI';
+    button.textContent = t('Scan with AI');
   }
 }
 
@@ -358,7 +428,11 @@ async function handleScan() {
    Preferences
    ────────────────────────────────────────── */
 
-const savePrefs = (changes) => attempt('Could not save the setting.', () => setPreferences(changes));
+const savePrefs = (changes) => attempt(t('Could not save the setting.'), () => setPreferences(changes));
+
+const ACTION_LABELS = {
+  skip: 'Skip', ask: 'Ask first', fast: 'Play at 2×', mute: 'Mute', hide: 'Hide picture', off: 'Off',
+};
 
 const SENSITIVE = ['gore', 'horror', 'nsfw'];
 
@@ -368,14 +442,15 @@ function buildFilters() {
     return h('label', { class: 'row', style: catColor(id) },
       h('span', { class: 'cat-icon' }, svg(markup)),
       h('span', { class: 'row-text' },
-        h('span', { class: 'row-title' }, label),
-        h('span', { class: 'row-sub' }, description)),
-      h('input', { class: 'switch', type: 'checkbox', id: `toggle-${id}`, 'data-pref': id }));
+        h('span', { class: 'row-title' }, t(label)),
+        h('span', { class: 'row-sub' }, t(description))),
+      h('select', { id: `action-${id}`, 'data-action': id },
+        ...ACTIONS.map((action) => new Option(t(ACTION_LABELS[action]), action))));
   };
   const pacing = ['intro', 'recap', 'sponsor', 'filler', 'outro'];
   $('filters-pacing').append(...pacing.map(row));
-  $('filters-sensitive').prepend(...SENSITIVE.map(row));
-  $('custom-category').append(...[...pacing, ...SENSITIVE].map((id) => new Option(CATEGORIES[id].label, id)));
+  $('filters-sensitive').append(...SENSITIVE.map(row));
+  $('custom-category').append(...[...pacing, ...SENSITIVE].map((id) => new Option(t(CATEGORIES[id].label), id)));
 }
 
 function buildThemes() {
@@ -391,20 +466,27 @@ function applyTheme(id) {
 }
 
 function applyPreferences(next) {
-  prefs = { ...DEFAULT_PREFS, ...next };
+  const { language } = prefs;
+  prefs = normalizePrefs(next);
+  if (isStarted && prefs.language !== language) return location.reload();
   for (const input of document.querySelectorAll('[data-pref]')) input.checked = Boolean(prefs[input.dataset.pref]);
-  $(prefs.skipMode === 'prompt' ? 'mode-prompt' : 'mode-auto').checked = true;
+  for (const select of document.querySelectorAll('[data-action]')) {
+    select.value = prefs[select.dataset.action];
+    select.classList.toggle('is-off', select.value === 'off');
+  }
+  $('language').value = prefs.language;
 
   document.body.classList.toggle('paused', !prefs.enabled);
-  $('master-state').textContent = prefs.enabled ? 'On' : 'Off';
+  $('master-state').textContent = t(prefs.enabled ? 'On' : 'Off');
 
   applyTheme(prefs.theme);
   const selected = document.querySelector(`input[name="theme"][value="${prefs.theme}"]`);
   if (selected) selected.checked = true;
   $('value-theme').textContent = getTheme(prefs.theme).label;
-  $('value-sponsorblock').textContent = prefs.useSponsorBlock ? 'On' : 'Off';
+  const sources = ['useSkipButtons', 'useChapters', 'useSponsorBlock'];
+  $('value-sources').textContent = t('{n} of {total} on', { n: sources.filter((id) => prefs[id]).length, total: sources.length });
   $('value-display').textContent =
-    [prefs.showOverlayUI && 'Messages', prefs.showTimelineMarkers && 'Marks'].filter(Boolean).join(', ') || 'Nothing';
+    [prefs.showOverlayUI && t('Messages'), prefs.showTimelineMarkers && t('Marks')].filter(Boolean).join(', ') || t('Nothing');
   renderSegments();
 }
 
@@ -418,15 +500,15 @@ async function renderStats() {
   $('has-stats').hidden = totalSeconds <= 0;
   $('total-time-saved').textContent = formatDuration(totalSeconds);
 
-  const parts = CATEGORY_IDS
+  const shares = CATEGORY_IDS
     .map((id) => ({ id, seconds: byCategory[id] || 0 }))
     .filter(({ seconds }) => seconds > 0)
     .sort((a, b) => b.seconds - a.seconds);
-  $('stats-share').replaceChildren(...parts.map(({ id, seconds }) => h('i', { style: `${catColor(id)};flex:${seconds}` })));
-  $('stats-list').replaceChildren(...parts.map(({ id, seconds }) =>
+  $('stats-share').replaceChildren(...shares.map(({ id, seconds }) => h('i', { style: `${catColor(id)};flex:${seconds}` })));
+  $('stats-list').replaceChildren(...shares.map(({ id, seconds }) =>
     h('li', { class: 'row', style: catColor(id) },
       h('span', { class: 'chip' }),
-      h('span', { class: 'row-text row-title' }, CATEGORIES[id].label),
+      h('span', { class: 'row-text row-title' }, t(CATEGORIES[id].label)),
       h('span', { class: 'row-value' }, formatDuration(seconds)))));
 }
 
@@ -437,7 +519,7 @@ async function renderStats() {
 async function renderSavedMaps() {
   const [custom, ai, imported] = await Promise.all([getCustomSkipMaps(), getAIMaps(), getImportedMaps()]);
   const keys = [...new Set([custom, ai, imported].flatMap(Object.keys))];
-  $('value-maps').textContent = keys.length || 'None';
+  $('value-maps').textContent = keys.length || t('None');
 
   const list = keys.map((key) => {
     const sources = [[custom[key], SOURCES.custom], [ai[key], SOURCES.ai], [imported[key], SOURCES.imported]].filter(([map]) => map);
@@ -446,35 +528,71 @@ async function renderSavedMaps() {
     return h('li', { class: 'row' },
       h('span', { class: 'row-text' },
         h('span', { class: 'row-title clip', title }, title),
-        h('span', { class: 'row-sub' }, [plural(count, 'part'), ...sources.map(([, source]) => source.text)].join(' · '))),
-      iconButton(REMOVE_ICON, `Remove ${title}`, () => removeWithUndo('Saved parts removed.', async () => {
+        h('span', { class: 'row-sub' }, [parts(count), ...sources.map(([, source]) => t(source.text))].join(' · '))),
+      iconButton(REMOVE_ICON, t('Remove {name}', { name: title }), () => removeWithUndo(t('Saved parts removed.'), async () => {
         if (custom[key]) await deleteCustomMap(key);
         if (ai[key]) await deleteAIMap(ai[key].platform, ai[key].videoId);
         if (imported[key]) await deleteImportedMap(key);
       })));
   });
   $('saved-maps-list').replaceChildren(...(list.length ? list
-    : [h('li', { class: 'hint' }, 'Videos you add skips to, scan or import are listed here.')]));
+    : [h('li', { class: 'hint' }, t('Videos you add skips to, scan or import are listed here.'))]));
 }
 
 async function handleImportFile(e) {
   const file = e.target.files?.[0];
   e.target.value = '';
   if (!file) return;
-  await attempt('The file could not be imported.', async () => {
+  await attempt(t('The file could not be imported.'), async () => {
     const { imported, skipped, errors } = await importMaps(JSON.parse(await file.text()));
     if (errors.length) console.warn('[SkipLazier] Import errors:', errors);
-    notify(`Imported ${plural(imported, 'video')}${skipped ? `, left out ${skipped}` : ''}.`, { error: errors.length > 0 });
+    notify([t('Videos imported: {n}.', { n: imported }), skipped && t('Left out: {n}.', { n: skipped })].filter(Boolean).join(' '), { error: errors.length > 0 });
   });
 }
 
-const handleExportMaps = () => attempt('Export failed.', async () => {
+const handleExportMaps = () => attempt(t('Export failed.'), async () => {
   const blob = new Blob([JSON.stringify(await exportMaps(), null, 2)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   h('a', { href: url, download: `skiplazier-maps-${new Date().toISOString().split('T')[0]}.json` }).click();
   URL.revokeObjectURL(url);
-  notify('Saved parts exported.');
+  notify(t('Saved parts exported.'));
 });
+
+/* ─── Lists and codes from others ─── */
+
+async function renderLists() {
+  const lists = Object.entries(await getLists());
+  $('value-lists').textContent = lists.length || t('None');
+  $('lists').replaceChildren(...lists.map(([url, { name, maps, updatedAt }]) =>
+    h('li', { class: 'row' },
+      h('span', { class: 'row-text' },
+        h('span', { class: 'row-title clip', title: url }, name),
+        h('span', { class: 'row-sub' }, t('{n} videos, updated {date}', {
+          n: Object.keys(maps).length, date: new Date(updatedAt).toLocaleDateString(t.language),
+        }))),
+      iconButton(REMOVE_ICON, t('Remove {name}', { name }), () =>
+        removeWithUndo(t('{name} removed.', { name }), () => deleteList(url))))));
+}
+
+async function handleAddList(e) {
+  e.preventDefault();
+  const text = $('list-url').value.trim();
+  if (!text) return;
+  $('btn-add-list').disabled = true;
+  await attempt(t('Not added.'), async () => {
+    const shared = decodeShareCode(text);
+    if (shared) {
+      await importMaps(shared);
+      notify(t('Added skips for {name}.', { name: Object.values(shared.maps)[0].title || t('one video') }));
+    } else {
+      const res = await browserAPI.runtime.sendMessage({ type: MSG.ADD_LIST, url: text });
+      if (!res?.success) throw new Error(res?.error || '');
+      notify(t('{name} added. Videos: {n}.', { name: res.name, n: res.count }));
+    }
+    $('list-url').value = '';
+  });
+  $('btn-add-list').disabled = false;
+}
 
 /* ──────────────────────────────────────────
    AI Settings
@@ -494,10 +612,10 @@ function updateProviderFields(provider, selectedModel) {
   $('wrap-custom-endpoint').hidden = !isLocal;
   $('key-link').hidden = !keyUrl;
   if (keyUrl) $('key-link').href = keyUrl;
-  $('ai-api-key').placeholder = isLocal ? 'Usually not needed' : '';
+  $('ai-api-key').placeholder = isLocal ? t('Usually not needed') : '';
 
   $('ai-model').replaceChildren(
-    ...[...models, { value: CUSTOM_MODEL, label: 'Another model…' }].map(({ value, label }) => new Option(label, value))
+    ...[...models, { value: CUSTOM_MODEL, label: t('Another model…') }].map(({ value, label }) => new Option(label, value))
   );
   if (!isLocal) {
     const listed = !selectedModel || models.some((m) => m.value === selectedModel);
@@ -514,7 +632,7 @@ function updateCustomModelField() {
 async function loadAISettings() {
   const ai = await getAISettings();
   $('toggle-ai-auto').checked = Boolean(ai.enabled && ai.autoAnalyze);
-  $('toggle-dev-unlimited').checked = Boolean(ai.devUnlimited);
+  $('auto-limit').value = ai.autoLimit;
   $('ai-provider').value = selectedProvider = ai.provider;
   apiKeys = { ...ai.apiKeys };
   $('ai-api-key').value = apiKeys[ai.provider] || '';
@@ -528,26 +646,15 @@ async function loadAISettings() {
 async function updateAIStatus() {
   const ai = await getAISettings();
   const auto = ai.enabled && ai.autoAnalyze;
-  $('value-ai').textContent = !isAIConfigured(ai) ? 'Not set up' : `${PROVIDERS[ai.provider].label}, ${auto ? 'automatic' : 'on request'}`;
+  $('value-ai').textContent = !isAIConfigured(ai) ? t('Not set up')
+    : `${t(PROVIDERS[ai.provider].label)}, ${t(auto ? 'automatic' : 'on request')}`;
 
-  const { unlimited, aiScanCount, maxAIScans, aiLimitReached } = await checkAILimit();
-  $('usage-meter').hidden = Boolean(unlimited);
-  if (unlimited) {
-    $('usage-hint').textContent = {
-      premium: 'Your plan has no scan limit.',
-      local: 'Models on your computer have no scan limit.',
-      dev: 'The scan limit is off (Developer).',
-    }[unlimited];
-  } else {
-    $('usage-bar-fill').style.width = `${Math.min(100, (aiScanCount / maxAIScans) * 100)}%`;
-    $('usage-meter').setAttribute('aria-valuemax', maxAIScans);
-    $('usage-meter').setAttribute('aria-valuenow', aiScanCount);
-    $('usage-hint').textContent = aiLimitReached
-      ? `All ${maxAIScans} scans of this month are used. Models on your computer have no limit.`
-      : `${maxAIScans - aiScanCount} of ${maxAIScans} scans left this month`;
-  }
+  const { unlimited, maxAIScans } = await checkAILimit();
+  const { aiScanCount } = await getUsage();
+  $('usage-hint').textContent = unlimited
+    ? t('{n} scans so far this month', { n: aiScanCount })
+    : t('{n} of {total} scans left this month', { n: Math.max(0, maxAIScans - aiScanCount), total: maxAIScans });
   $('premium-section').hidden = !PREMIUM_CONFIG.enabled || unlimited === 'premium';
-  $('dev-controls').hidden = PREMIUM_CONFIG.enabled;
 }
 
 function handleProviderChange() {
@@ -576,20 +683,20 @@ function readAISettingsForm() {
   };
 }
 
-const handleSaveAISettings = () => attempt('Not saved.', async () => {
+const handleSaveAISettings = () => attempt(t('Not saved.'), async () => {
   await setAISettings(readAISettingsForm());
-  notify('AI settings saved.');
+  notify(t('AI settings saved.'));
 });
 
 async function handleTestAIKey() {
   const button = $('btn-test-ai-key');
   button.disabled = true;
-  await attempt('No connection.', async () => {
+  await attempt(t('No connection.'), async () => {
     const settings = readAISettingsForm();
     if (!isAIConfigured(settings)) throw new Error('Enter an API key first.');
     const res = await browserAPI.runtime.sendMessage({ type: MSG.TEST_AI_KEY, settings });
     if (!res?.success) throw new Error(res?.error || 'The provider did not answer.');
-    notify(`Connected to ${PROVIDERS[settings.provider].label}.`);
+    notify(t('Connected to {name}.', { name: t(PROVIDERS[settings.provider].label) }));
   });
   button.disabled = false;
 }
@@ -597,8 +704,8 @@ async function handleTestAIKey() {
 function handleToggleKeyVisibility() {
   const show = $('ai-api-key').type === 'password';
   $('ai-api-key').type = show ? 'text' : 'password';
-  $('btn-toggle-key').textContent = show ? 'Hide' : 'Show';
-  $('btn-toggle-key').setAttribute('aria-label', `${show ? 'Hide' : 'Show'} API key`);
+  $('btn-toggle-key').textContent = t(show ? 'Hide' : 'Show');
+  $('btn-toggle-key').setAttribute('aria-label', t(show ? 'Hide API key' : 'Show API key'));
 }
 
 /* ──────────────────────────────────────────
@@ -630,7 +737,13 @@ function handleStorageChange(changes, areaName) {
   const changed = (...names) => names.some((name) => changes[STORAGE_KEYS[name]]);
 
   if (changed('PREFERENCES')) applyPreferences(changes[STORAGE_KEYS.PREFERENCES].newValue);
-  if (changed('AI_MAPS', 'CUSTOM_MAPS', 'IMPORTED_MAPS', 'HIDDEN_SEGMENTS', 'PREFERENCES')) loadSegments();
+  if (changed('SOURCE_RULES')) {
+    sourceRules = changes[STORAGE_KEYS.SOURCE_RULES].newValue || {};
+    renderSourceRule();
+    renderSegments();
+  }
+  if (changed('LISTS')) renderLists();
+  if (changed('AI_MAPS', 'CUSTOM_MAPS', 'IMPORTED_MAPS', 'HIDDEN_SEGMENTS', 'LISTS', 'PREFERENCES')) loadSegments();
   if (changed('AI_MAPS', 'CUSTOM_MAPS', 'IMPORTED_MAPS')) renderSavedMaps();
   if (changed('USAGE', 'PREMIUM', 'AI_SETTINGS')) updateAIStatus();
   if (changed('TIME_SAVED')) renderStats();
@@ -644,7 +757,7 @@ function bindEvents() {
 
   document.addEventListener('change', ({ target }) => {
     if (target.dataset.pref) savePrefs({ [target.dataset.pref]: target.checked });
-    else if (target.name === 'skipMode') savePrefs({ skipMode: target.value });
+    else if (target.dataset.action) savePrefs({ [target.dataset.action]: target.value });
   });
 
   on('btn-reload', 'click', () => browserAPI.tabs.reload(tabId));
@@ -662,17 +775,26 @@ function bindEvents() {
   on('btn-export-maps', 'click', handleExportMaps);
 
   on('toggle-ai-auto', 'change', (e) =>
-    attempt('Could not save the setting.', () => setAISettings({ enabled: e.target.checked, autoAnalyze: e.target.checked })));
+    attempt(t('Could not save the setting.'), () => setAISettings({ enabled: e.target.checked, autoAnalyze: e.target.checked })));
   on('ai-provider', 'change', handleProviderChange);
   on('ai-model', 'change', updateCustomModelField);
   on('btn-save-ai-settings', 'click', handleSaveAISettings);
   on('btn-test-ai-key', 'click', handleTestAIKey);
   on('btn-toggle-key', 'click', handleToggleKeyVisibility);
-  on('toggle-dev-unlimited', 'change', (e) => setAISettings({ devUnlimited: e.target.checked }));
-  on('btn-reset-ai-counter', 'click', async () => {
-    await resetAIScanUsage();
-    notify('Scan counter reset.');
+  on('auto-limit', 'change', (e) => attempt(t('Could not save the setting.'), () => {
+    const value = Math.round(Number(e.target.value));
+    return setAISettings({ autoLimit: value >= 0 && e.target.value !== '' ? value : DEFAULT_AI_SETTINGS.autoLimit });
+  }));
+  on('language', 'change', (e) => savePrefs({ language: e.target.value }));
+  on('btn-share', 'click', handleShare);
+  on('list-form', 'submit', handleAddList);
+  on('btn-mark', 'click', async () => {
+    const res = await askTab({ type: MSG.START_MARK });
+    if (res?.success) window.close();
+    else notify(t('Start the video first.'));
   });
+  for (const id of ['rule-off', 'rule-start', 'rule-end']) on(id, 'change', saveSourceRule);
+  on('btn-start', 'click', finishWelcome);
 
   document.querySelectorAll('[data-plan]').forEach((btn) =>
     btn.addEventListener('click', () => browserAPI.tabs.create({ url: getCheckoutUrl(btn.dataset.plan) })));
@@ -680,22 +802,51 @@ function bindEvents() {
   browserAPI.storage.onChanged.addListener(handleStorageChange);
 }
 
+/* ─── Welcome ─── */
+
+function showWelcome(show) {
+  $('welcome').hidden = !show;
+  document.querySelector('.tabs').hidden = show;
+  if (show) for (const panel of document.querySelectorAll('[role="tabpanel"]')) panel.hidden = true;
+  else selectTab('video');
+}
+
+async function finishWelcome() {
+  const chosen = (name) => document.querySelector(`#welcome input[value="${name}"]`).checked;
+  const when = (name, action) => (chosen(name) ? action : 'off');
+  await savePrefs({
+    sponsor: when('youtube', 'skip'), filler: when('youtube', 'skip'),
+    intro: when('series', 'skip'), recap: when('series', 'skip'), outro: when('next', 'skip'),
+    gore: when('sensitive', 'hide'), horror: when('sensitive', 'hide'), nsfw: when('sensitive', 'hide'),
+    onboarded: true,
+  });
+  showWelcome(false);
+}
+
+let isStarted = false;
+
 async function init() {
+  const stored = await getPreferences();
+  setLanguage(stored.language);
+  translatePage();
+  sourceRules = await getSourceRules();
   buildFilters();
   buildThemes();
   bindEvents();
   $('footer-version').textContent = `SkipLazier ${browserAPI.runtime.getManifest().version}`;
 
-  applyPreferences(await getPreferences());
+  applyPreferences(stored);
+  isStarted = true;
+  if (!prefs.onboarded) showWelcome(true);
   const [tab] = await browserAPI.tabs.query({ active: true, currentWindow: true });
   tabId = tab?.id ?? null;
   await syncStream();
   setInterval(syncStream, 1000);
-  await Promise.all([renderStats(), renderSavedMaps(), loadAISettings()]);
+  await Promise.all([renderStats(), renderSavedMaps(), renderLists(), loadAISettings()]);
 }
 
 applyTheme(localStorage.getItem('theme') || DEFAULT_PREFS.theme);
 init().catch((err) => {
   console.error('[SkipLazier] Popup failed to start:', err);
-  notify(`Something went wrong. ${err.message}`, { error: true });
+  notify(`${t('Something went wrong.')} ${err.message}`, { error: true });
 });

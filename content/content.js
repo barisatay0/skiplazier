@@ -18,13 +18,15 @@ import {
   CATEGORIES,
   MSG,
   STORAGE_KEYS,
-  DEFAULT_PREFS,
   SUBTITLE_SELECTORS,
   ANALYSIS_CONFIG,
   resolveAdapter,
 } from '../shared/constants.js';
+import { actionFor, normalizePrefs, trimSegments } from '../shared/preferences.js';
+import { findSkipButtons, segmentsFromChapters } from '../shared/site-hints.js';
+import { formatDuration, setLanguage, t } from '../shared/i18n.js';
 import { themeVars } from '../shared/themes.js';
-import { segmentId, formatDuration, formatTimestamp, frameSampleTimes, parseTimeToSeconds } from '../shared/segments.js';
+import { segmentId, formatTimestamp, frameSampleTimes, parseTimeToSeconds } from '../shared/segments.js';
 
 (function SkipLazierContentScript() {
   'use strict';
@@ -60,8 +62,15 @@ import { segmentId, formatDuration, formatTimestamp, frameSampleTimes, parseTime
   /** ID of the video being played, null when there is nothing to handle */
   let currentVideoId = null;
 
-  /** Skip-map segments sorted by startTime */
+  /** Segments of this video sorted by startTime: those of the skip map and the local ones */
   let segments = [];
+  let mapSegments = [];
+
+  /** Found on the page itself (chapters) or following from a channel rule */
+  let localSegments = [];
+
+  /** IDs the user removed in the popup */
+  let hiddenIds = [];
 
   /** IDs of segments already skipped in this playback */
   const skippedSegments = new Set();
@@ -70,14 +79,21 @@ import { segmentId, formatDuration, formatTimestamp, frameSampleTimes, parseTime
   const revisitedSegments = new Set();
 
   /** User preferences (kept in sync via storage listener) */
-  let prefs = { ...DEFAULT_PREFS };
+  let prefs = normalizePrefs();
+
+  /** Rules per channel or site, and the one this video falls under */
+  let sourceRules = {};
+  let source = null;
+
+  /** When the current video was first seen */
+  let videoSince = 0;
 
   /** requestAnimationFrame handle of the skip loop */
   let rafHandle = null;
 
   /** Timestamp (ms) when SkipLazier last seeked; also set until the seek has landed */
   let lastOwnSeek = 0;
-  let ownSeekPending = false;
+  let ownSeekTarget = null;
 
   /** No skipping before this timestamp: after an SPA navigation the old video may still play */
   let suspendedUntil = 0;
@@ -85,9 +101,17 @@ import { segmentId, formatDuration, formatTimestamp, frameSampleTimes, parseTime
   /** True while frames are being captured for an AI scan */
   let isCapturing = false;
 
-  /** Audio mute backup state when muting horror/gore */
-  let isTempMuted = false;
-  let originalMuteState = false;
+  /** What is being done to the scene right now, and the state to go back to */
+  const applied = { mute: false, hide: false, fast: false };
+  const original = { muted: false, opacity: '', rate: 1 };
+
+  /** IDs of segments whose effect the user switched off */
+  const effectsOff = new Set();
+
+  /** Categories whose skip button of the site was already pressed for this video */
+  const pressedButtons = new Set();
+
+  const FAST_RATE = 2;
 
   // =========================================================================
   // § 3 — SERVICE WORKER MESSAGING
@@ -118,8 +142,10 @@ import { segmentId, formatDuration, formatTimestamp, frameSampleTimes, parseTime
 
   async function loadPreferences() {
     try {
-      const result = await chrome.storage.local.get(STORAGE_KEYS.PREFERENCES);
-      prefs = { ...DEFAULT_PREFS, ...(result[STORAGE_KEYS.PREFERENCES] || {}) };
+      const result = await chrome.storage.local.get([STORAGE_KEYS.PREFERENCES, STORAGE_KEYS.SOURCE_RULES]);
+      prefs = normalizePrefs(result[STORAGE_KEYS.PREFERENCES]);
+      sourceRules = result[STORAGE_KEYS.SOURCE_RULES] || {};
+      setLanguage(prefs.language);
     } catch (err) {
       console.warn('[SkipLazier] Failed to load preferences from storage:', err);
     }
@@ -135,14 +161,24 @@ import { segmentId, formatDuration, formatTimestamp, frameSampleTimes, parseTime
       const lookupChanged =
         prefs.useSponsorBlock !== prefsChange.newValue?.useSponsorBlock ||
         prefs.enabled !== prefsChange.newValue?.enabled;
-      prefs = { ...DEFAULT_PREFS, ...(prefsChange.newValue || {}) };
+      prefs = normalizePrefs(prefsChange.newValue);
+      setLanguage(prefs.language);
       dismissPromptOverlay();
-      checkAndSkip();
+      updateLocalSegments();
       renderTimelineMarkers();
+      checkAndSkip();
       if (lookupChanged) scheduleMapRefresh();
     }
 
-    const mapKeys = ['AI_MAPS', 'CUSTOM_MAPS', 'IMPORTED_MAPS', 'HIDDEN_SEGMENTS'];
+    const rulesChange = changes[STORAGE_KEYS.SOURCE_RULES];
+    if (rulesChange) {
+      sourceRules = rulesChange.newValue || {};
+      updateLocalSegments();
+      renderTimelineMarkers();
+      checkAndSkip();
+    }
+
+    const mapKeys = ['AI_MAPS', 'CUSTOM_MAPS', 'IMPORTED_MAPS', 'HIDDEN_SEGMENTS', 'LISTS'];
     if (mapKeys.some((key) => changes[STORAGE_KEYS[key]])) scheduleMapRefresh();
   }
 
@@ -163,10 +199,12 @@ import { segmentId, formatDuration, formatTimestamp, frameSampleTimes, parseTime
       [MSG.GET_STREAM_INFO]: async () => getStreamInfo(),
       [MSG.EXTRACT_SUBTITLES]: async () => ({
         ...getStreamInfo(),
+        chapters: readChapters().map((c) => `[${formatTimestamp(c.start)}] ${c.title}`).join('\n'),
         transcript: formatSubtitlesForAI(await extractSubtitles()),
       }),
       [MSG.CAPTURE_FRAMES]: captureFrames,
       [MSG.JUMP_TO]: async () => ({ success: jumpTo(message.time) }),
+      [MSG.START_MARK]: async () => ({ success: startMark() }),
     };
     const job = jobs[message?.type];
     if (!job) return;
@@ -199,10 +237,11 @@ import { segmentId, formatDuration, formatTimestamp, frameSampleTimes, parseTime
     }
     if (token !== fetchToken) return;
 
-    segments = response?.skipMap?.segments || [];
-    console.log(`[SkipLazier] ${segments.length} segment(s) for ${adapter.id}:${videoId}`);
+    mapSegments = response?.skipMap?.segments || [];
+    hiddenIds = response?.hidden || [];
+    console.log(`[SkipLazier] ${mapSegments.length} segment(s) for ${adapter.id}:${videoId}`);
     dismissPromptOverlay();
-    renderTimelineMarkers();
+    updateLocalSegments();
 
     if (response?.autoAnalyze && autoAnalyzedId !== videoId) {
       autoAnalyzedId = videoId;
@@ -212,6 +251,63 @@ import { segmentId, formatDuration, formatTimestamp, frameSampleTimes, parseTime
         sendMsg(MSG.AUTO_ANALYZE, { platform: adapter.id, videoId, title: getVideoTitle() }).catch(() => {});
       }, 3000);
     }
+  }
+
+  /** Chapters of a YouTube video, once the page shows those of this video. */
+  function readChapters() {
+    if (adapter.id !== 'youtube') return [];
+    const chapters = new Map(); // The page lists them more than once
+    for (const item of document.querySelectorAll('ytd-macro-markers-list-item-renderer')) {
+      const link = item.querySelector('a#endpoint')?.href;
+      const title = item.querySelector('h3[title], h4[title]')?.title;
+      const start = parseTimeToSeconds(item.querySelector('#time')?.textContent);
+      if (!link || adapter.extractVideoId(link) !== currentVideoId || !title || Number.isNaN(start)) continue;
+      if (!chapters.has(start)) chapters.set(start, { start, title });
+    }
+    return [...chapters.values()].sort((a, b) => a.start - b.start);
+  }
+
+  /** The channel, or the site where channels are unknown. Null while the page still loads. */
+  function readSource() {
+    if (adapter.channelSelector && adapter.id === 'youtube') {
+      const isWatchPage = window.location.pathname === '/watch';
+      const shown = document.querySelector('ytd-watch-metadata')?.getAttribute('video-id');
+      const link = document.querySelector(adapter.channelSelector);
+      if (isWatchPage) {
+        if (shown !== currentVideoId || !link?.textContent.trim()) return null;
+        return { key: `youtube:${link.getAttribute('href')}`, label: link.textContent.trim(), kind: 'channel' };
+      }
+    }
+    const host = window.location.hostname.replace(/^www\./, '');
+    return { key: host, label: adapter.id === 'generic' ? host : adapter.label, kind: 'site' };
+  }
+
+  const activeRule = () => (source && sourceRules[source.key]) || null;
+  const isEnabled = () => prefs.enabled && !activeRule()?.off;
+
+  /** A channel rule may forbid skipping, so wait briefly until the page tells the channel. */
+  const isSourcePending = () =>
+    !source && Date.now() - videoSince < 5000 && Object.keys(sourceRules).some((key) => key.startsWith('youtube:'));
+
+  /** Recompute what the page and the channel rule add. Cheap, so it runs every second. */
+  function updateLocalSegments() {
+    if (!activeVideo || !currentVideoId) return;
+    source = readSource();
+    const duration = isAdPlaying() ? NaN : activeVideo.duration;
+    const overlaps = (seg) =>
+      mapSegments.some((s) => s.category === seg.category && s.startTime < seg.endTime && s.endTime > seg.startTime);
+    const fromChapters = prefs.useChapters && Number.isFinite(duration)
+      ? segmentsFromChapters(readChapters(), duration).filter((seg) => !overlaps(seg) && !hiddenIds.includes(segmentId(seg)))
+      : [];
+    localSegments = [
+      ...fromChapters.map((seg) => ({ ...seg, source: 'chapters' })),
+      ...trimSegments(activeRule(), duration).map((seg) => ({ ...seg, source: 'rule' })),
+    ];
+
+    const next = [...mapSegments, ...localSegments].sort((a, b) => a.startTime - b.startTime);
+    const changed = JSON.stringify(next) !== JSON.stringify(segments);
+    segments = next;
+    renderTimelineMarkers(changed);
   }
 
   // =========================================================================
@@ -246,6 +342,8 @@ import { segmentId, formatDuration, formatTimestamp, frameSampleTimes, parseTime
       channelName: (adapter.channelSelector && document.querySelector(adapter.channelSelector)?.textContent.trim()) || '',
       duration: !inAd && Number.isFinite(activeVideo.duration) ? activeVideo.duration : undefined,
       currentTime: inAd ? undefined : activeVideo.currentTime,
+      source,
+      localSegments,
     };
   }
 
@@ -271,53 +369,95 @@ import { segmentId, formatDuration, formatTimestamp, frameSampleTimes, parseTime
     rafHandle = null;
   }
 
-  /** Whether a segment may be skipped without asking. */
-  function isAutoSkippable(seg) {
-    return (
-      prefs.skipMode !== 'prompt' &&
-      seg.confidence !== 'low' &&
-      !revisitedSegments.has(segmentId(seg))
-    );
+  /** What to do with a segment now: guesses and undone skips are asked about first. */
+  function currentAction(seg) {
+    const action = actionFor(seg, prefs);
+    return action === 'skip' && (seg.confidence === 'low' || revisitedSegments.has(segmentId(seg))) ? 'ask' : action;
   }
 
   function checkAndSkip() {
     if (!activeVideo || isCapturing) return;
-    if (!prefs.enabled || isAdPlaying()) {
-      applySafetyMute(false);
+    if (!isEnabled() || isAdPlaying()) {
+      applyEffects(null);
       dismissPromptOverlay();
       return;
     }
-    if (activeVideo.paused || activeVideo.seeking) return;
+    if (activeVideo.paused || activeVideo.seeking || isSourcePending()) return;
     if (Date.now() - lastOwnSeek < 150 || Date.now() < suspendedUntil) return;
 
     const ct = activeVideo.currentTime;
     const current = segments.filter((seg) => ct >= seg.startTime && ct < seg.endTime);
-    const target = current.find((seg) => prefs[seg.category] && !skippedSegments.has(segmentId(seg)));
+    const open = current.filter((seg) => !skippedSegments.has(segmentId(seg)));
 
-    if (target && isAutoSkippable(target)) {
+    const target = open.find((seg) => currentAction(seg) === 'skip');
+    if (target) {
       performSkip(target);
       return;
     }
-
-    // Muting works on its own: it also covers scenes whose category is not being skipped
-    applySafetyMute(
-      prefs.muteJumpscares && current.some((seg) => seg.category === 'horror' || seg.category === 'gore')
+    // The strongest effect wins where segments overlap
+    const withEffect = current.filter((seg) => !effectsOff.has(segmentId(seg)));
+    applyEffects(
+      ['hide', 'mute', 'fast']
+        .map((action) => withEffect.find((seg) => actionFor(seg, prefs) === action))
+        .find(Boolean) || null
     );
 
-    if (target) showPromptOverlay(target);
+    const question = open.find((seg) => currentAction(seg) === 'ask');
+    if (question) showPromptOverlay(question);
     else dismissPromptOverlay();
   }
 
-  function applySafetyMute(shouldMute) {
-    if (!activeVideo || shouldMute === isTempMuted) return;
-    if (shouldMute) {
-      originalMuteState = activeVideo.muted;
-      activeVideo.muted = true;
-    } else if (activeVideo.muted) {
-      // Still muted, so the user did not change it meanwhile: restore
-      activeVideo.muted = originalMuteState;
+  /** Segment whose effect is on, and since when it plays fast */
+  let effectSegment = null;
+  let fastFrom = 0;
+
+  /** Mute, hide or speed up the scene of `seg`, and undo that for null. */
+  function applyEffects(seg) {
+    if (!activeVideo) return;
+    const action = seg && actionFor(seg, prefs);
+    const video = activeVideo;
+
+    const mute = action === 'mute' || action === 'hide';
+    if (mute !== applied.mute) {
+      if (mute) {
+        original.muted = video.muted;
+        video.muted = true;
+      } else if (video.muted) {
+        video.muted = original.muted; // Still muted, so the user did not change it meanwhile
+      }
+      applied.mute = mute;
     }
-    isTempMuted = shouldMute;
+
+    const hide = action === 'hide';
+    if (hide !== applied.hide) {
+      if (hide) original.opacity = video.style.opacity;
+      video.style.opacity = hide ? '0' : original.opacity;
+      applied.hide = hide;
+    }
+
+    const fast = action === 'fast';
+    if (fast !== applied.fast) {
+      if (fast) {
+        original.rate = video.playbackRate;
+        fastFrom = video.currentTime;
+        video.playbackRate = Math.max(FAST_RATE, original.rate);
+      } else {
+        const played = video.currentTime - fastFrom;
+        const saved = Math.round(played / original.rate - played / Math.max(FAST_RATE, original.rate));
+        if (video.playbackRate === Math.max(FAST_RATE, original.rate)) video.playbackRate = original.rate;
+        if (saved > 0 && effectSegment && !video.seeking) {
+          sendMsg(MSG.RECORD_SKIP, { duration: saved, category: effectSegment.category }).catch(() => {});
+        }
+      }
+      applied.fast = fast;
+    }
+
+    const id = seg && segmentId(seg);
+    if (id !== (effectSegment && segmentId(effectSegment))) {
+      effectSegment = seg;
+      dismissEffectCard();
+      if (seg) showEffectCard(seg, action);
+    }
   }
 
   /**
@@ -333,7 +473,7 @@ import { segmentId, formatDuration, formatTimestamp, frameSampleTimes, parseTime
       activeVideo.currentTime = time;
     }
     lastOwnSeek = Date.now();
-    ownSeekPending = true;
+    ownSeekTarget = time;
     return true;
   }
 
@@ -357,7 +497,7 @@ import { segmentId, formatDuration, formatTimestamp, frameSampleTimes, parseTime
     for (const next of segments) {
       const id = segmentId(next);
       if (chain.includes(id) || skippedSegments.has(id)) continue;
-      if (!prefs[next.category] || !isAutoSkippable(next)) continue;
+      if (currentAction(next) !== 'skip') continue;
       if (target >= next.startTime - 0.5 && target < next.endTime) {
         chain.push(id);
         target = next.endTime;
@@ -370,7 +510,7 @@ import { segmentId, formatDuration, formatTimestamp, frameSampleTimes, parseTime
       revisitedSegments.delete(id);
     });
     dismissPromptOverlay();
-    applySafetyMute(false);
+    applyEffects(null);
 
     if (!seekTo(target)) {
       console.warn('[SkipLazier] The player did not accept the skip');
@@ -390,6 +530,40 @@ import { segmentId, formatDuration, formatTimestamp, frameSampleTimes, parseTime
       revisitedSegments.add(id);
     });
     sendMsg(MSG.UNDO_SKIP, { duration, category }).catch(() => {});
+  }
+
+  /**
+   * Press the site's own "Skip intro" button when that category is set to skip. Once per
+   * category and video, so rewinding to an intro plays it.
+   */
+  function pressSkipButton() {
+    if (!prefs.useSkipButtons || !isEnabled() || !activeVideo || activeVideo.paused || isAdPlaying() || isCapturing) return;
+    if (!currentVideoId || Date.now() < suspendedUntil) return;
+    const found = findSkipButtons(adapter.id, findVideoContainer())
+      .find(({ category }) => prefs[category] === 'skip' && !pressedButtons.has(category));
+    if (!found) return;
+
+    const { button, category } = found;
+    const from = activeVideo.currentTime;
+    const videoId = currentVideoId;
+    pressedButtons.add(category);
+    button.click();
+    console.log(`[SkipLazier] Pressed the skip button of the site (${category})`);
+
+    // The player needs a moment; the jump tells how much was skipped
+    let checks = 0;
+    const timer = setInterval(() => {
+      const gone = currentVideoId !== videoId || !activeVideo;
+      const skipped = gone ? 0 : Math.round(activeVideo.currentTime - from - (checks + 1) * 0.25);
+      if (skipped >= 3) {
+        const seg = { category, startTime: from, endTime: activeVideo.currentTime };
+        showToast(seg, skipped, () => {
+          if (seekTo(from)) sendMsg(MSG.UNDO_SKIP, { duration: skipped, category }).catch(() => {});
+        });
+        sendMsg(MSG.RECORD_SKIP, { duration: skipped, category }).catch(() => {});
+      }
+      if (gone || skipped >= 3 || ++checks > 16) clearInterval(timer);
+    }, 250);
   }
 
   // =========================================================================
@@ -442,6 +616,7 @@ import { segmentId, formatDuration, formatTimestamp, frameSampleTimes, parseTime
     }
     .ss-action.ss-primary { background: var(--accent); color: var(--onAccent); }
     .ss-action:hover { filter: brightness(1.12); }
+    select { font: inherit; font-size: 12px; margin-top: 2px; padding: 2px 4px; border-radius: 5px; border: 1px solid var(--line); background: var(--raised); color: var(--text); }
     kbd { font: inherit; font-size: 11px; font-weight: 500; opacity: 0.75; }
     .ss-close { flex: none; width: 28px; height: 32px; padding: 0; background: none; color: var(--muted); font-size: 18px; line-height: 1; }
     .ss-close:hover { background: var(--raised); color: var(--text); }
@@ -460,7 +635,7 @@ import { segmentId, formatDuration, formatTimestamp, frameSampleTimes, parseTime
   `;
 
   /** Build a card and put it into the player. */
-  function showCard(seg, { className, title, button, buttonClass, extra = '', bottom = 80 }) {
+  function showCard(seg, { className, title, button, buttonClass, extra = '', bottom = 80, body }) {
     const cat = CATEGORIES[seg.category];
     const card = createShadowContainer();
     card.style.cssText = `${themeVars(prefs.theme)};bottom:${bottom}px`;
@@ -469,13 +644,18 @@ import { segmentId, formatDuration, formatTimestamp, frameSampleTimes, parseTime
       <div class="ss-card ${className}" role="status">
         <div class="ss-icon" style="background: ${cat.color}">${cat.svg}</div>
         <div class="ss-body">
-          <div class="ss-title">${escapeHTML(title)}</div>
-          ${seg.label ? `<div class="ss-desc" title="${escapeHTML(seg.label)}">${escapeHTML(seg.label)}</div>` : ''}
+          <div class="ss-title">${escapeHTML(title[0].toLocaleUpperCase(t.language) + title.slice(1))}</div>
+          ${body || (seg.label ? `<div class="ss-desc" title="${escapeHTML(t(seg.label))}">${escapeHTML(t(seg.label))}</div>` : '')}
         </div>
         <button class="ss-action ${buttonClass}" type="button">${button}</button>
         ${extra}
       </div>
     `;
+
+    // Players react to clicks and keys anywhere on them, e.g. with pause
+    for (const type of ['click', 'dblclick', 'mousedown', 'mouseup', 'pointerdown', 'pointerup', 'keydown', 'keyup']) {
+      card.addEventListener(type, (e) => e.stopPropagation());
+    }
 
     const container = findVideoContainer();
     if (container) {
@@ -487,6 +667,10 @@ import { segmentId, formatDuration, formatTimestamp, frameSampleTimes, parseTime
     }
     return card;
   }
+
+  const categoryName = (seg) => t(CATEGORIES[seg.category].label).toLocaleLowerCase(t.language);
+  const closeButton = (label) =>
+    `<button class="ss-close" type="button" title="${escapeHTML(label)}" aria-label="${escapeHTML(label)}">×</button>`;
 
   /** Reference to the current toast element (only one at a time) */
   let currentToast = null;
@@ -502,11 +686,11 @@ import { segmentId, formatDuration, formatTimestamp, frameSampleTimes, parseTime
     if (prefs.showOverlayUI === false) return;
     dismissToast();
 
-    const { label, color } = CATEGORIES[seg.category];
+    const { color } = CATEGORIES[seg.category];
     const toast = showCard(seg, {
       className: 'ss-toast',
-      title: `Skipped ${label.toLowerCase()} · ${formatDuration(duration)}`,
-      button: 'Undo <kbd>U</kbd>',
+      title: t('Skipped {name} · {time}', { name: categoryName(seg), time: formatDuration(duration) }),
+      button: `${t('Undo')} <kbd>U</kbd>`,
       buttonClass: 'ss-undo',
       extra: `<div class="ss-progress" style="background: ${color}"></div>`,
     });
@@ -528,6 +712,108 @@ import { segmentId, formatDuration, formatTimestamp, frameSampleTimes, parseTime
     currentToast = null;
   }
 
+  /** Tells what is being done to the scene, with a way out. */
+  let effectCard = null;
+
+  function dismissEffectCard() {
+    effectCard?.remove();
+    effectCard = null;
+  }
+
+  function showEffectCard(seg, action) {
+    if (prefs.showOverlayUI === false) return;
+    const name = categoryName(seg);
+    const time = formatDuration(seg.endTime - seg.startTime);
+    const [title, button] = {
+      hide: [t('Hiding {name} · {time}', { name, time }), t('Show')],
+      mute: [t('Muted {name} · {time}', { name, time }), t('Unmute')],
+      fast: [t('Playing {name} at {rate}×', { name, rate: FAST_RATE }), t('Normal speed')],
+    }[action];
+    effectCard = showCard(seg, {
+      className: 'ss-effect', title, button, buttonClass: 'ss-stop-effect',
+      // A hidden picture needs its explanation for as long as it is hidden
+      extra: action === 'hide' ? '' : `<div class="ss-progress" style="background: ${CATEGORIES[seg.category].color}"></div>`,
+    });
+    const card = effectCard;
+    card.shadowRoot.querySelector('.ss-progress')?.addEventListener('animationend', () => card.remove());
+    card.shadowRoot.querySelector('.ss-stop-effect').addEventListener('click', () => {
+      effectsOff.add(segmentId(seg));
+      applyEffects(null);
+    });
+  }
+
+  // =========================================================================
+  // § 8.4 — MARK A PART WHILE WATCHING
+  // =========================================================================
+
+  /** {from, videoId, card} while a part is being marked */
+  let mark = null;
+
+  function cancelMark() {
+    mark?.card?.remove();
+    mark = null;
+  }
+
+  /** @returns {boolean} whether marking started */
+  function startMark() {
+    if (!activeVideo || !currentVideoId || isAdPlaying()) return false;
+    cancelMark();
+    dismissToast();
+    mark = { from: activeVideo.currentTime, videoId: currentVideoId };
+    const seg = { category: 'filler', startTime: mark.from, endTime: mark.from };
+    mark.card = showCard(seg, {
+      className: 'ss-mark',
+      title: t('Part starts at {time}', { time: formatTimestamp(mark.from) }),
+      body: `<div class="ss-desc">${escapeHTML(t('Play or jump to where it ends'))}</div>`,
+      button: `${t('Ends here')} <kbd>⇧A</kbd>`,
+      buttonClass: 'ss-primary ss-mark-end',
+      extra: closeButton(t('Cancel')),
+    });
+    mark.card.shadowRoot.querySelector('.ss-mark-end').addEventListener('click', finishMark);
+    mark.card.shadowRoot.querySelector('.ss-close').addEventListener('click', cancelMark);
+    return true;
+  }
+
+  /** The end is known: ask what it was and save it. */
+  function finishMark() {
+    if (!mark || !activeVideo) return;
+    const [startTime, endTime] = [mark.from, activeVideo.currentTime].sort((a, b) => a - b);
+    if (endTime - startTime < 1) return;
+    mark.card.remove();
+
+    const options = Object.values(CATEGORIES).map(({ id, label }) => `<option value="${id}">${escapeHTML(t(label))}</option>`);
+    const { videoId } = mark;
+    const card = showCard({ category: 'filler', startTime, endTime }, {
+      className: 'ss-mark',
+      title: `${formatTimestamp(startTime)}–${formatTimestamp(endTime)}`,
+      body: `<select aria-label="${escapeHTML(t('What is it?'))}">${options.join('')}</select>`,
+      button: t('Save'),
+      buttonClass: 'ss-primary ss-mark-save',
+      extra: closeButton(t('Cancel')),
+    });
+    mark.card = card;
+    const select = card.shadowRoot.querySelector('select');
+    select.addEventListener('change', () => {
+      const icon = card.shadowRoot.querySelector('.ss-icon');
+      icon.style.background = CATEGORIES[select.value].color;
+      icon.innerHTML = CATEGORIES[select.value].svg;
+    });
+    card.shadowRoot.querySelector('.ss-close').addEventListener('click', cancelMark);
+    card.shadowRoot.querySelector('.ss-mark-save').addEventListener('click', async () => {
+      const segment = { startTime: Math.round(startTime * 10) / 10, endTime: Math.round(endTime * 10) / 10, category: select.value };
+      const title = card.shadowRoot.querySelector('.ss-title');
+      try {
+        const res = await sendMsg(MSG.SAVE_CUSTOM_SEGMENT, { platform: adapter.id, videoId, title: getVideoTitle(), segment });
+        if (!res?.success) throw new Error(res?.error);
+        title.textContent = t('Saved');
+        setTimeout(() => { if (mark?.card === card) cancelMark(); }, 1200);
+      } catch (err) {
+        console.error('[SkipLazier] Could not save the part:', err);
+        title.textContent = t('Could not be saved');
+      }
+    });
+  }
+
   // =========================================================================
   // § 8.5 — PROMPT TO SKIP
   // =========================================================================
@@ -541,17 +827,17 @@ import { segmentId, formatDuration, formatTimestamp, frameSampleTimes, parseTime
     if (currentPrompt && activePromptId === id) return;
     dismissPromptOverlay();
 
-    const name = CATEGORIES[seg.category].label.toLowerCase();
-    let title = `Skip ${name}?`;
-    if (revisitedSegments.has(id)) title = `Skip ${name} again?`;
-    else if (seg.confidence === 'low') title = `Skip possible ${name}?`;
+    const name = categoryName(seg);
+    let title = t('Skip {name}?', { name });
+    if (revisitedSegments.has(id)) title = t('Skip {name} again?', { name });
+    else if (seg.confidence === 'low') title = t('Skip possible {name}?', { name });
 
     const prompt = showCard(seg, {
       className: 'ss-prompt-card',
       title,
-      button: `Skip ${formatDuration(Math.round(seg.endTime - seg.startTime))} <kbd>⇧S</kbd>`,
+      button: `${t('Skip {time}', { time: formatDuration(seg.endTime - seg.startTime) })} <kbd>⇧S</kbd>`,
       buttonClass: 'ss-primary ss-prompt-btn',
-      extra: '<button class="ss-close" type="button" title="Keep watching" aria-label="Keep watching">×</button>',
+      extra: closeButton(t('Keep watching')),
       bottom: currentToast ? 140 : 80, // Above a toast that is still showing
     });
     prompt.shadowRoot.querySelector('.ss-prompt-btn').addEventListener('click', () => performSkip(seg));
@@ -589,6 +875,13 @@ import { segmentId, formatDuration, formatTimestamp, frameSampleTimes, parseTime
 
     const key = e.key.toLowerCase();
     if (key === 'u') triggerOverlay(e, currentToast, '.ss-undo');
+    if (e.shiftKey && key === 'a' && activeVideo && currentVideoId) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (!mark) startMark();
+      else mark.card.shadowRoot.querySelector('.ss-mark-end, .ss-mark-save')?.click();
+      return;
+    }
     if ((e.shiftKey && key === 's') || key === ']') triggerOverlay(e, currentPrompt, '.ss-prompt-btn');
   }
 
@@ -664,6 +957,13 @@ import { segmentId, formatDuration, formatTimestamp, frameSampleTimes, parseTime
       currentVideoId = videoId;
       fetchToken++;
       segments = [];
+      mapSegments = [];
+      localSegments = [];
+      source = null;
+      videoSince = Date.now();
+      effectsOff.clear();
+      pressedButtons.clear();
+      cancelMark();
       resetPlaybackState();
       dismissToast();
       removeTimelineMarkers();
@@ -673,8 +973,8 @@ import { segmentId, formatDuration, formatTimestamp, frameSampleTimes, parseTime
       } else {
         sendMsg(MSG.CLEAR_BADGE).catch(() => {});
       }
-    } else if (segments.length && !timelineMarkersEl?.isConnected) {
-      renderTimelineMarkers(); // The player rebuilt its controls
+    } else {
+      updateLocalSegments(); // Chapters load late, and players rebuild their controls
     }
   }
 
@@ -682,7 +982,7 @@ import { segmentId, formatDuration, formatTimestamp, frameSampleTimes, parseTime
     skippedSegments.clear();
     revisitedSegments.clear();
     dismissPromptOverlay();
-    applySafetyMute(false);
+    applyEffects(null);
   }
 
   /**
@@ -708,7 +1008,10 @@ import { segmentId, formatDuration, formatTimestamp, frameSampleTimes, parseTime
     timeupdate: checkAndSkip,
     seeked: onVideoSeeked,
     ended: resetPlaybackState, // A replay starts fresh
-    durationchange: renderTimelineMarkers,
+    durationchange: () => {
+      updateLocalSegments();
+      renderTimelineMarkers();
+    },
   };
 
   function attachVideo(video) {
@@ -721,9 +1024,11 @@ import { segmentId, formatDuration, formatTimestamp, frameSampleTimes, parseTime
   function detachVideo() {
     if (!activeVideo) return;
     stopSkipEngine();
-    applySafetyMute(false);
+    applyEffects(null);
     dismissToast();
     dismissPromptOverlay();
+    dismissEffectCard();
+    cancelMark();
     removeTimelineMarkers();
     for (const [name, handler] of Object.entries(videoEvents)) activeVideo.removeEventListener(name, handler);
     activeVideo = null;
@@ -731,10 +1036,10 @@ import { segmentId, formatDuration, formatTimestamp, frameSampleTimes, parseTime
 
   function onVideoSeeked() {
     if (isCapturing) return;
-    if (ownSeekPending) {
-      ownSeekPending = false;
-      return;
-    }
+    // Players may land a little off. Further away, the user moved on while our jump still loaded.
+    const isOwn = ownSeekTarget !== null && Math.abs(activeVideo.currentTime - ownSeekTarget) < 5;
+    ownSeekTarget = null;
+    if (isOwn) return;
     // The user rewound into or before a skipped segment: ask next time instead of skipping
     const ct = activeVideo.currentTime;
     for (const seg of segments) {
@@ -760,9 +1065,10 @@ import { segmentId, formatDuration, formatTimestamp, frameSampleTimes, parseTime
     return root?.querySelector(adapter.scrubberSelectors.join(', ')) || null;
   }
 
-  function renderTimelineMarkers() {
+  function renderTimelineMarkers(changed = true) {
+    if (!changed && timelineMarkersEl?.isConnected) return;
     if (
-      prefs.showTimelineMarkers === false || !prefs.enabled || segments.length === 0 ||
+      prefs.showTimelineMarkers === false || !isEnabled() || segments.length === 0 ||
       !Number.isFinite(activeVideo?.duration) || isAdPlaying()
     ) {
       removeTimelineMarkers();
@@ -858,13 +1164,13 @@ import { segmentId, formatDuration, formatTimestamp, frameSampleTimes, parseTime
     `;
 
     segments.forEach((seg, index) => {
-      if (!prefs[seg.category]) return;
+      if (actionFor(seg, prefs) === 'off') return;
       const cat = CATEGORIES[seg.category];
       const startPct = Math.max(0, Math.min(100, (seg.startTime / duration) * 100));
       const endPct = Math.max(0, Math.min(100, (seg.endTime / duration) * 100));
       const widthPct = Math.max(0.5, endPct - startPct);
 
-      const titleText = `${cat.label} ${formatTimestamp(seg.startTime)}–${formatTimestamp(seg.endTime)}${seg.label ? `: ${seg.label}` : ''}`;
+      const titleText = `${t(cat.label)} ${formatTimestamp(seg.startTime)}–${formatTimestamp(seg.endTime)}${seg.label ? `: ${seg.label}` : ''}`;
 
       markerStyles += `
         <div class="ss-marker-item"
@@ -976,6 +1282,7 @@ import { segmentId, formatDuration, formatTimestamp, frameSampleTimes, parseTime
     if (seenSubtitles.videoId !== currentVideoId) seenSubtitles = { videoId: currentVideoId, lines: [] };
 
     const selectors = SUBTITLE_SELECTORS[adapter.id];
+    if (!selectors) return;
     const text = [...document.querySelectorAll(selectors.join(', '))]
       .filter((el) => !el.querySelector(selectors.join(', '))) // Innermost elements only
       .map((el) => el.textContent.trim())
@@ -1089,13 +1396,14 @@ import { segmentId, formatDuration, formatTimestamp, frameSampleTimes, parseTime
       }
       syncPage();
       collectVisibleSubtitles();
+      pressSkipButton();
     }, 1000);
     syncPage();
   }
 
   function onPageHide(event) {
     // A page in the back/forward cache can return, so keep it working
-    if (event.persisted) applySafetyMute(false);
+    if (event.persisted) applyEffects(null);
     else cleanup();
   }
 

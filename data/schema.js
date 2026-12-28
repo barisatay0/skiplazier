@@ -21,21 +21,33 @@
  * @property {Array<SkipSegment>} segments - Array of skip segments
  */
 
+/** @typedef {'skip'|'ask'|'fast'|'mute'|'hide'|'off'} SegmentAction - See shared/preferences.js */
+
+/**
+ * @typedef {Object} SourceRule - For one channel or site
+ * @property {string} label - Name of the channel or site
+ * @property {boolean} [off] - Never skip here
+ * @property {number} [start] - Always skip this many seconds at the start
+ * @property {number} [end] - Always skip this many seconds at the end
+ */
+
 /**
  * @typedef {Object} UserPreferences
  * @property {boolean} enabled - Master enable toggle
- * @property {boolean} filler - Skip filler category
- * @property {boolean} intro - Skip intro category
- * @property {boolean} outro - Skip outro category
- * @property {boolean} recap - Skip recap category
- * @property {boolean} sponsor - Skip sponsor category
- * @property {boolean} gore - Skip gore category
- * @property {boolean} horror - Skip horror category
- * @property {boolean} nsfw - Skip nsfw category
- * @property {'auto'|'prompt'} skipMode - Skip behavior mode
- * @property {boolean} muteJumpscares - Mute audio during horror/gore segments
+ * @property {SegmentAction} filler
+ * @property {SegmentAction} intro
+ * @property {SegmentAction} outro
+ * @property {SegmentAction} recap
+ * @property {SegmentAction} sponsor
+ * @property {SegmentAction} gore
+ * @property {SegmentAction} horror
+ * @property {SegmentAction} nsfw
+ * @property {boolean} useSkipButtons - Press the "Skip intro" buttons of streaming sites
+ * @property {boolean} useChapters - Use YouTube chapters named "Sponsor", "Outro", ...
  * @property {boolean} useSponsorBlock - Look up community segments for YouTube
  * @property {string} theme - UI color theme identifier
+ * @property {'auto'|'en'|'tr'} language - Language of the popup and the cards on the video
+ * @property {boolean} onboarded - The welcome page was answered
  */
 
 /**
@@ -63,6 +75,7 @@
  * @property {string} version - Schema version
  * @property {string} exportedAt - ISO date string
  * @property {string} exportedBy - Extension name and version
+ * @property {string} [name] - Shown to people who subscribe to it as a list
  * @property {Record<string, SkipMapEntry>} maps - All exported skip maps keyed by platform:videoId
  */
 

@@ -17,7 +17,7 @@ import { sanitizeSegments, formatTimestamp } from './segments.js';
 // ─────────────────────────────────────────────────────────────────────────────
 
 /** What SponsorBlock's own categories mean, shown next to a segment */
-const SPONSORBLOCK_LABELS = {
+export const SPONSORBLOCK_LABELS = {
   sponsor: 'Paid promotion',
   selfpromo: 'Self-promotion',
   interaction: 'Reminder to like or subscribe',

@@ -124,14 +124,3 @@ export function formatTimestamp(seconds) {
   const s = String(total % 60).padStart(2, '0');
   return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`;
 }
-
-/** Format a length of time, e.g. "2h 5m", "14m 32s" or "45s". */
-export function formatDuration(seconds) {
-  const total = Math.max(0, Math.round(Number(seconds) || 0));
-  const h = Math.floor(total / 3600);
-  const m = Math.floor((total % 3600) / 60);
-  const s = total % 60;
-  if (h > 0) return m ? `${h}h ${m}m` : `${h}h`;
-  if (m > 0) return s ? `${m}m ${s}s` : `${m}m`;
-  return `${s}s`;
-}

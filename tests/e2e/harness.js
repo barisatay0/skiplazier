@@ -36,6 +36,7 @@ export async function startServer() {
       const { status, headers, body } = videoResponse(req.headers.range);
       return res.writeHead(status, headers).end(body);
     }
+    if (path === '/list.json') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(state.list));
     if (path === '/captions.vtt') return res.writeHead(200, { 'Content-Type': 'text/vtt' }).end(file('captions.vtt'));
     if (path === '/v1/chat/completions') {
       let body = '';
@@ -56,16 +57,17 @@ export async function startServer() {
   return { origin: `http://127.0.0.1:${server.address().port}`, aiRequests, state, close: () => { server.closeAllConnections(); server.close(); } };
 }
 
-export async function launch() {
+export async function launch({ welcome = false, locale = 'en-US' } = {}) {
   const executablePath = [process.env.CHROMIUM_PATH, '/usr/bin/chromium', chromium.executablePath()].find((p) => p && existsSync(p));
   if (!executablePath) throw new Error('Chromium not found: set CHROMIUM_PATH or run "npx playwright-core install chromium"');
   const context = await chromium.launchPersistentContext('', {
     executablePath,
     headless: true,
+    locale,
     viewport: { width: 1000, height: 600 },
     args: [
       `--disable-extensions-except=${extensionPath}`, `--load-extension=${extensionPath}`,
-      '--autoplay-policy=no-user-gesture-required', '--mute-audio',
+      '--autoplay-policy=no-user-gesture-required', '--mute-audio', `--lang=${locale}`,
     ],
   });
   const worker = context.serviceWorkers()[0] || (await context.waitForEvent('serviceworker'));
@@ -74,6 +76,9 @@ export async function launch() {
 
   // onInstalled writes the defaults; wait so it cannot overwrite what a test stores
   for (let i = 0; i < 50 && !(await read('skiplazier_preferences')); i++) await new Promise((r) => setTimeout(r, 50));
+
+  // Most tests are about people who have seen the welcome page
+  if (!welcome) await store({ skiplazier_preferences: { ...(await read('skiplazier_preferences')), onboarded: true } });
 
   return {
     context, worker, store, read,

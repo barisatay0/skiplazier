@@ -11,7 +11,6 @@ export const CATEGORIES = {
     description: 'Slow scenes that don\'t move the plot',
     svg: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 19 22 12 13 5 13 19"/><polygon points="2 19 11 12 2 5 2 19"/></svg>`,
     color: '#8B8FE8',
-    defaultEnabled: true,
   },
   intro: {
     id: 'intro',
@@ -19,7 +18,6 @@ export const CATEGORIES = {
     description: 'Opening credits and theme songs',
     svg: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="20" rx="2.18" ry="2.18"/><line x1="7" y1="2" x2="7" y2="22"/><line x1="17" y1="2" x2="17" y2="22"/><line x1="2" y1="12" x2="22" y2="12"/><line x1="2" y1="7" x2="7" y2="7"/><line x1="2" y1="17" x2="7" y2="17"/><line x1="17" y1="7" x2="22" y2="7"/><line x1="17" y1="17" x2="22" y2="17"/></svg>`,
     color: '#4FC3F7',
-    defaultEnabled: false,
   },
   outro: {
     id: 'outro',
@@ -27,7 +25,6 @@ export const CATEGORIES = {
     description: 'End credits and closing scenes',
     svg: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="20" rx="2"/><line x1="9" y1="2" x2="9" y2="22"/><line x1="15" y1="2" x2="15" y2="22"/></svg>`,
     color: '#78909C',
-    defaultEnabled: false,
   },
   recap: {
     id: 'recap',
@@ -35,7 +32,6 @@ export const CATEGORIES = {
     description: '"Previously on…" summaries',
     svg: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 19 2 12 11 5 11 19"/><polygon points="22 19 13 12 22 5 22 19"/></svg>`,
     color: '#F7CE46',
-    defaultEnabled: false,
   },
   sponsor: {
     id: 'sponsor',
@@ -43,7 +39,6 @@ export const CATEGORIES = {
     description: 'Ad reads and product placement',
     svg: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>`,
     color: '#81C784',
-    defaultEnabled: false,
   },
   gore: {
     id: 'gore',
@@ -51,7 +46,6 @@ export const CATEGORIES = {
     description: 'Blood and graphic injuries',
     svg: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg>`,
     color: '#E85D5D',
-    defaultEnabled: false,
   },
   horror: {
     id: 'horror',
@@ -59,7 +53,6 @@ export const CATEGORIES = {
     description: 'Jumpscares, screaming, tension',
     svg: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 10h.01M15 10h.01M12 2a8 8 0 0 0-8 8v11l3-3 3 3 2-2 2 2 3-3 3 3V10a8 8 0 0 0-8-8z"/></svg>`,
     color: '#F0883E',
-    defaultEnabled: false,
   },
   nsfw: {
     id: 'nsfw',
@@ -67,7 +60,6 @@ export const CATEGORIES = {
     description: 'Nudity and intimate scenes',
     svg: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>`,
     color: '#D94FB3',
-    defaultEnabled: false,
   },
 };
 
@@ -86,30 +78,34 @@ export const MSG = {
   GET_TAB_URL: 'GET_TAB_URL',
   SAVE_CUSTOM_SEGMENT: 'SAVE_CUSTOM_SEGMENT',
   TEST_AI_KEY: 'TEST_AI_KEY',
+  ADD_LIST: 'ADD_LIST',
   // background / popup → content script
   GET_STREAM_INFO: 'GET_STREAM_INFO',
   EXTRACT_SUBTITLES: 'EXTRACT_SUBTITLES',
   CAPTURE_FRAMES: 'CAPTURE_FRAMES',
   JUMP_TO: 'JUMP_TO',
+  START_MARK: 'START_MARK',
 };
 
-/** Default preferences (category defaults mirror CATEGORIES[x].defaultEnabled) */
+/** Default preferences. Each category holds an action, see shared/preferences.js. */
 export const DEFAULT_PREFS = {
   enabled: true,
-  filler: true,
-  intro: false,
-  outro: false,
-  recap: false,
-  sponsor: false,
-  gore: false,
-  horror: false,
-  nsfw: false,
-  skipMode: 'auto', // 'auto' | 'prompt'
-  muteJumpscares: false,
+  filler: 'skip',
+  intro: 'skip',
+  outro: 'off',
+  recap: 'skip',
+  sponsor: 'skip',
+  gore: 'off',
+  horror: 'off',
+  nsfw: 'off',
   showTimelineMarkers: true,
   showOverlayUI: true,
+  useSkipButtons: true,
+  useChapters: true,
   useSponsorBlock: true,
   theme: 'dark',
+  language: 'auto', // 'auto' | 'en' | 'tr'
+  onboarded: false,
 };
 
 /** Default AI settings */
@@ -122,6 +118,7 @@ export const DEFAULT_AI_SETTINGS = {
   customEndpoint: 'http://localhost:11434/v1',
   customModel: 'llama3.2',
   autoAnalyze: true,
+  autoLimit: 30, // no more automatic scans once this many ran in a month
 };
 
 /** Storage keys — prefixed with skiplazier_ */
@@ -138,6 +135,8 @@ export const STORAGE_KEYS = {
   IMPORTED_MAPS: 'skiplazier_imported_maps',
   SPONSORBLOCK_CACHE: 'skiplazier_sponsorblock_cache',
   HIDDEN_SEGMENTS: 'skiplazier_hidden_segments',
+  SOURCE_RULES: 'skiplazier_source_rules',
+  LISTS: 'skiplazier_lists',
   DATA_MIGRATED: 'skiplazier_data_migrated',
 };
 
@@ -285,6 +284,32 @@ export const PLATFORM_ADAPTERS = [
     },
     videoSelectors: ['#vilosRoot video', '#player0 video'],
     containerSelectors: ['#vilosRoot', '#player0'],
+    scrubberSelectors: [],
+  },
+  {
+    id: 'max',
+    label: 'HBO Max',
+    drm: true,
+    hostPatterns: ['max.com', 'hbomax.com'],
+    extractVideoId: (url) => {
+      const match = new URL(url).pathname.match(/\/video\/watch\/([\w-]+)/);
+      return match ? match[1] : null;
+    },
+    videoSelectors: ['video'],
+    containerSelectors: ['[data-testid="playerContainer"]', '[class*="PlayerContainer"]'],
+    scrubberSelectors: [],
+  },
+  {
+    id: 'paramount',
+    label: 'Paramount+',
+    drm: true,
+    hostPatterns: ['paramountplus.com'],
+    extractVideoId: (url) => {
+      const match = new URL(url).pathname.match(/\/(?:video|movies\/[^/]+)\/([\w-]+)/);
+      return match ? match[1] : null;
+    },
+    videoSelectors: ['video'],
+    containerSelectors: ['.video-player', '[class*="video-player"]'],
     scrubberSelectors: [],
   },
   {

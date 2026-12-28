@@ -14,6 +14,7 @@ import {
 } from './constants.js';
 import { sanitizeSegments, segmentId, unionSegments } from './segments.js';
 import { resolveModel } from './ai-providers.js';
+import { normalizePrefs } from './preferences.js';
 
 /**
  * Cross-browser API safeguard initializer.
@@ -138,7 +139,7 @@ export async function getPreferences() {
   try {
     if (!browserAPI?.storage?.local) return { ...DEFAULT_PREFS };
     const result = await browserAPI.storage.local.get(KEYS.PREFERENCES);
-    return { ...DEFAULT_PREFS, ...(result[KEYS.PREFERENCES] || {}) };
+    return normalizePrefs(result[KEYS.PREFERENCES]);
   } catch (error) {
     console.error('[SkipLazier] Error reading preferences from storage:', error);
     return { ...DEFAULT_PREFS };
@@ -459,45 +460,25 @@ export async function setPremium(status) {
 }
 
 /**
- * Reset AI scan count back to 0.
- * @returns {Promise<Object>}
- */
-export async function resetAIScanUsage() {
-  return withStorageLock(async () => {
-    try {
-      const usage = await getUsage();
-      usage.aiScanCount = 0;
-      if (browserAPI?.storage?.local) {
-        await browserAPI.storage.local.set({ [KEYS.USAGE]: usage });
-      }
-      return usage;
-    } catch (error) {
-      console.error('[SkipLazier] Error resetting AI scan count:', error);
-      return { skipCount: 0, aiScanCount: 0, monthKey: getCurrentMonthKey() };
-    }
-  });
-}
-
-/**
  * Check if the free-tier AI scan limit has been reached.
- * Local Ollama/LM Studio models and Premium/Dev mode bypass limits.
- * @returns {Promise<{aiLimitReached: boolean, aiScanCount: number, maxAIScans: number, unlimited: false|'premium'|'local'|'dev'}>}
+ * There is only a limit while paid plans are enabled: until then every scan runs on the
+ * user's own key or computer.
+ * @returns {Promise<{aiLimitReached: boolean, aiScanCount: number, maxAIScans: number, unlimited: false|'free'|'premium'|'local'}>}
  */
 export async function checkAILimit() {
   try {
     const premium = await isPremium();
     const aiSettings = await getAISettings();
 
-    // Bypass limit for Premium, Dev Mode, or Local AI models (Ollama/LM Studio)
     let unlimited = false;
-    if (premium) unlimited = 'premium';
+    if (!PREMIUM_CONFIG.enabled) unlimited = 'free';
+    else if (premium) unlimited = 'premium';
     else if (aiSettings.provider === 'local') unlimited = 'local';
-    else if (aiSettings.devUnlimited && !PREMIUM_CONFIG.enabled) unlimited = 'dev';
+    const usage = await getUsage();
     if (unlimited) {
-      return { aiLimitReached: false, aiScanCount: 0, maxAIScans: Infinity, unlimited };
+      return { aiLimitReached: false, aiScanCount: usage.aiScanCount || 0, maxAIScans: Infinity, unlimited };
     }
 
-    const usage = await getUsage();
     return {
       aiLimitReached: (usage.aiScanCount || 0) >= LIMITS.FREE_AI_SCANS_PER_MONTH,
       aiScanCount: usage.aiScanCount || 0,
@@ -849,10 +830,56 @@ export async function deleteImportedMap(key) {
  * @returns {Promise<() => Promise<void>>} Restores the rules as they were
  */
 export async function snapshotMaps() {
-  const keys = [KEYS.CUSTOM_MAPS, KEYS.AI_MAPS, KEYS.IMPORTED_MAPS, KEYS.HIDDEN_SEGMENTS];
+  const keys = [KEYS.CUSTOM_MAPS, KEYS.AI_MAPS, KEYS.IMPORTED_MAPS, KEYS.HIDDEN_SEGMENTS, KEYS.LISTS];
   const saved = await browserAPI.storage.local.get(keys);
   return () => withStorageLock(() =>
     browserAPI.storage.local.set(Object.fromEntries(keys.map((key) => [key, saved[key] ?? {}]))));
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Rules per channel or site
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** @returns {Promise<Record<string, {label: string, off?: boolean, start?: number, end?: number}>>} */
+export async function getSourceRules() {
+  return (await browserAPI.storage.local.get(KEYS.SOURCE_RULES))[KEYS.SOURCE_RULES] || {};
+}
+
+/** Change the rule of a channel or site; a rule that no longer does anything is removed. */
+export async function setSourceRule(key, label, changes) {
+  return withStorageLock(async () => {
+    const rules = await getSourceRules();
+    const rule = { ...rules[key], ...changes, label };
+    if (rule.off || rule.start || rule.end) rules[key] = rule;
+    else delete rules[key];
+    await browserAPI.storage.local.set({ [KEYS.SOURCE_RULES]: rules });
+  });
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Lists the user subscribed to
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** @returns {Promise<Record<string, {name: string, updatedAt: number, maps: Object}>>} by address */
+export async function getLists() {
+  return (await browserAPI.storage.local.get(KEYS.LISTS))[KEYS.LISTS] || {};
+}
+
+/** Save a list; with `onlyIfPresent`, one that was removed meanwhile stays removed. */
+export async function saveList(url, list, { onlyIfPresent = false } = {}) {
+  return withStorageLock(async () => {
+    const lists = await getLists();
+    if (onlyIfPresent && !lists[url]) return;
+    await browserAPI.storage.local.set({ [KEYS.LISTS]: { ...lists, [url]: list } });
+  });
+}
+
+export async function deleteList(url) {
+  return withStorageLock(async () => {
+    const lists = await getLists();
+    delete lists[url];
+    await browserAPI.storage.local.set({ [KEYS.LISTS]: lists });
+  });
 }
 
 // Re-export constants & API handle

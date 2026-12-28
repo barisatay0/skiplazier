@@ -13,6 +13,7 @@ register('data:text/javascript,' + encodeURIComponent(`
 let tabReply = () => undefined;
 const chromeMock = installChromeMock({ tabReply: (m) => tabReply(m) });
 await import('../../background/service-worker.js');
+const { PREMIUM_CONFIG } = await import('../../shared/constants.js');
 const storage = await import('../../shared/storage-utils.js');
 
 const KEY = { ai: 'skiplazier_ai_maps', prefs: 'skiplazier_preferences', usage: 'skiplazier_usage', settings: 'skiplazier_ai_settings' };
@@ -112,12 +113,14 @@ test('parallel requests for one video share a single scan; failures are not retr
   assert.equal(chromeMock.store[KEY.usage].aiScanCount, 1, 'a failed scan is not counted');
 });
 
-test('the monthly limit stops cloud scans but not local ones', async () => {
+test('paid plans: the monthly limit stops cloud scans but not local ones', async (ctx) => {
+  PREMIUM_CONFIG.enabled = true;
+  ctx.after(() => { PREMIUM_CONFIG.enabled = false; });
   const month = new Date();
   chromeMock.store[KEY.usage] = { skipCount: 0, aiScanCount: 15, monthKey: `${month.getFullYear()}-${String(month.getMonth() + 1).padStart(2, '0')}` };
   chromeMock.store[KEY.settings] = { ...AI_ON, provider: 'gemini', apiKey: 'k' };
   const scan = () => chromeMock.send({ type: 'ANALYZE_WITH_AI', platform: 'netflix', videoId: '6', tabId: 1 });
-  assert.match((await scan()).error, /limit reached/);
+  assert.match((await scan()).error, /are used/);
   chromeMock.store[KEY.settings] = AI_ON;
   respond = () => aiAnswer([]);
   assert.equal((await scan()).success, true);
@@ -164,6 +167,58 @@ test('updating from 2.0 keeps old preferences and drops mislabelled SponsorBlock
   chromeMock.store.streamshield_preferences = { gore: true };
   chromeMock.store[KEY.ai] = { 'youtube:x': { source: 'sponsorblock', segments: [] }, 'youtube:y': { source: 'ai', segments: [] } };
   await chromeMock.listeners.installed({ reason: 'install' });
-  assert.equal(chromeMock.store[KEY.prefs].gore, true);
+  assert.equal((await storage.getPreferences()).gore, 'skip');
+  assert.equal(chromeMock.store[KEY.prefs].onboarded, undefined);
   assert.deepEqual(Object.keys(chromeMock.store[KEY.ai]), ['youtube:y']);
+});
+
+test('automatic scans stop at the number the user chose', async () => {
+  chromeMock.store[KEY.settings] = { enabled: true, autoAnalyze: true, provider: 'gemini', apiKey: 'k', autoLimit: 1 };
+  const isDue = async (videoId) => (await chromeMock.send({ type: 'GET_SKIP_MAP', platform: 'netflix', videoId })).autoAnalyze;
+  assert.equal(await isDue('10'), true);
+  await storage.incrementAIScanUsage();
+  assert.equal(await isDue('11'), false);
+});
+
+test('lists: added once, looked up by video, refreshed daily, kept when offline', async () => {
+  const list = (end) => jsonResponse({ name: 'Series', maps: {
+    'netflix:7': { title: 'E1', segments: [{ startTime: 0, endTime: end, category: 'recap' }] },
+    'netflix:8': { segments: [{ startTime: 5, endTime: 1, category: 'recap' }] },
+  } });
+  respond = () => list(40);
+  const url = 'https://github.com/someone/skips/blob/main/list.json';
+  assert.deepEqual(await chromeMock.send({ type: 'ADD_LIST', url }), { success: true, name: 'Series', count: 1 });
+  assert.equal(requests[0].url, 'https://raw.githubusercontent.com/someone/skips/main/list.json');
+  const lookup = () => chromeMock.send({ type: 'GET_SKIP_MAP', platform: 'netflix', videoId: '7' });
+  let result = await lookup();
+  assert.deepEqual([result.sources[0].name, result.skipMap.segments[0].endTime], ['Series', 40]);
+  assert.equal(requests.length, 1, 'a fresh list is not loaded again');
+
+  const age = () => { for (const l of Object.values(chromeMock.store.skiplazier_lists)) { l.updatedAt = 0; delete l.triedAt; } };
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+  age();
+  respond = () => new Response('', { status: 500 });
+  await lookup();
+  await settle();
+  assert.equal((await lookup()).skipMap.segments[0].endTime, 40, 'the old copy stays');
+  age();
+  respond = () => list(50);
+  await lookup();
+  await settle();
+  result = await lookup();
+  assert.equal(result.skipMap.segments[0].endTime, 50);
+
+  await storage.hideSegment('netflix:7', result.sources[0].segments[0]);
+  assert.equal((await lookup()).skipMap, null, 'a part from a list can be hidden');
+  assert.match((await chromeMock.send({ type: 'ADD_LIST', url: 'http://example.com/x' })).error, /https/);
+  respond = () => new Response('<html>');
+  assert.match((await chromeMock.send({ type: 'ADD_LIST', url: 'https://example.com/x' })).error, /no skip list/);
+});
+
+test('channel rules disappear once they do nothing', async () => {
+  await storage.setSourceRule('youtube:/@a', 'A', { off: true });
+  await storage.setSourceRule('youtube:/@a', 'A', { start: 8 });
+  assert.deepEqual(await storage.getSourceRules(), { 'youtube:/@a': { off: true, start: 8, label: 'A' } });
+  await storage.setSourceRule('youtube:/@a', 'A', { off: false, start: 0 });
+  assert.deepEqual(await storage.getSourceRules(), {});
 });
