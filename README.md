@@ -148,4 +148,6 @@ Skip times for YouTube come from [SponsorBlock](https://sponsor.ajay.app/), used
 
 ## License
 
-MIT
+Copyright © 2026 Barış Atay
+
+SkipLazier is free software under the [GNU General Public License, version 3](LICENSE). You may use, change and share it; if you distribute a changed version, its source code has to be available under the same license. It comes without any warranty.

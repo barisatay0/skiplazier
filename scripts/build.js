@@ -99,6 +99,9 @@ async function buildTarget(target, isDev) {
   );
   fs.writeFileSync(popupHtmlPath, popupHtml, 'utf-8');
 
+  // The license has to travel with every copy
+  copyRecursiveSync(path.join(projectRoot, 'LICENSE'), path.join(outDir, 'LICENSE'));
+
   const iconsDir = path.join(projectRoot, 'icons');
   if (fs.existsSync(iconsDir)) {
     copyRecursiveSync(iconsDir, path.join(outDir, 'icons'));

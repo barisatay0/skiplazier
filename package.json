@@ -2,6 +2,7 @@
   "name": "skiplazier",
   "version": "2.2.0",
   "description": "SkipLazier — Smart video skipper for any platform. Skip intros, recaps, filler, sponsors, and more.",
+  "license": "GPL-3.0-only",
   "type": "module",
   "scripts": {
     "build": "node scripts/build.js",
