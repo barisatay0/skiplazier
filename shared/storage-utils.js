@@ -10,8 +10,10 @@ import {
   LIMITS,
   DEFAULT_PREFS,
   DEFAULT_AI_SETTINGS,
-  CATEGORY_IDS,
+  PREMIUM_CONFIG,
 } from './constants.js';
+import { sanitizeSegments, segmentId, unionSegments } from './segments.js';
+import { resolveModel } from './ai-providers.js';
 
 /**
  * Cross-browser API safeguard initializer.
@@ -28,6 +30,18 @@ const browserAPI = (() => {
   return null;
 })();
 
+/**
+ * Serialize read-modify-write updates. Web Locks are shared by the popup and the
+ * background, so two simultaneous updates can no longer overwrite each other.
+ */
+let lockQueue = Promise.resolve();
+function withStorageLock(task) {
+  if (globalThis.navigator?.locks) return navigator.locks.request('skiplazier-storage', task);
+  const run = lockQueue.then(task);
+  lockQueue = run.catch(() => {});
+  return run;
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Data Migration (streamshield_* → skiplazier_*)
 // ─────────────────────────────────────────────────────────────────────────────
@@ -38,53 +52,69 @@ const browserAPI = (() => {
  * @returns {Promise<boolean>} true if migration was performed
  */
 export async function migrateFromLegacyStorage() {
-  try {
-    if (!browserAPI?.storage?.local) return false;
+  return withStorageLock(async () => {
+    try {
+      if (!browserAPI?.storage?.local) return false;
 
-    const result = await browserAPI.storage.local.get(KEYS.DATA_MIGRATED);
-    if (result[KEYS.DATA_MIGRATED]) return false; // Already migrated
+      const result = await browserAPI.storage.local.get(KEYS.DATA_MIGRATED);
+      if (result[KEYS.DATA_MIGRATED]) return false; // Already migrated
 
-    const legacyKeys = Object.values(LEGACY_STORAGE_KEYS);
-    const legacyData = await browserAPI.storage.local.get(legacyKeys);
+      const legacyKeys = Object.values(LEGACY_STORAGE_KEYS);
+      const legacyData = await browserAPI.storage.local.get(legacyKeys);
 
-    const hasLegacyData = legacyKeys.some((key) => legacyData[key] !== undefined);
-    if (!hasLegacyData) {
-      await browserAPI.storage.local.set({ [KEYS.DATA_MIGRATED]: true });
+      const hasLegacyData = legacyKeys.some((key) => legacyData[key] !== undefined);
+      if (!hasLegacyData) {
+        await browserAPI.storage.local.set({ [KEYS.DATA_MIGRATED]: true });
+        return false;
+      }
+
+      // Map legacy keys to new keys
+      const migration = {};
+      const keyMapping = {
+        [LEGACY_STORAGE_KEYS.PREFERENCES]: KEYS.PREFERENCES,
+        [LEGACY_STORAGE_KEYS.USAGE]: KEYS.USAGE,
+        [LEGACY_STORAGE_KEYS.PREMIUM]: KEYS.PREMIUM,
+        [LEGACY_STORAGE_KEYS.EPISODES_WATCHED]: KEYS.EPISODES_WATCHED,
+        [LEGACY_STORAGE_KEYS.TIME_SAVED]: KEYS.TIME_SAVED,
+        [LEGACY_STORAGE_KEYS.CUSTOM_MAPS]: KEYS.CUSTOM_MAPS,
+        [LEGACY_STORAGE_KEYS.AI_SETTINGS]: KEYS.AI_SETTINGS,
+        [LEGACY_STORAGE_KEYS.AI_MAPS]: KEYS.AI_MAPS,
+      };
+
+      for (const [oldKey, newKey] of Object.entries(keyMapping)) {
+        if (legacyData[oldKey] !== undefined) {
+          migration[newKey] = legacyData[oldKey];
+        }
+      }
+
+      migration[KEYS.DATA_MIGRATED] = true;
+
+      await browserAPI.storage.local.set(migration);
+
+      // Clean up legacy keys
+      await browserAPI.storage.local.remove(legacyKeys);
+
+      console.log('[SkipLazier] Successfully migrated data from legacy storage keys');
+      return true;
+    } catch (error) {
+      console.error('[SkipLazier] Error during data migration:', error);
       return false;
     }
+  });
+}
 
-    // Map legacy keys to new keys
-    const migration = {};
-    const keyMapping = {
-      [LEGACY_STORAGE_KEYS.PREFERENCES]: KEYS.PREFERENCES,
-      [LEGACY_STORAGE_KEYS.USAGE]: KEYS.USAGE,
-      [LEGACY_STORAGE_KEYS.PREMIUM]: KEYS.PREMIUM,
-      [LEGACY_STORAGE_KEYS.EPISODES_WATCHED]: KEYS.EPISODES_WATCHED,
-      [LEGACY_STORAGE_KEYS.TIME_SAVED]: KEYS.TIME_SAVED,
-      [LEGACY_STORAGE_KEYS.CUSTOM_MAPS]: KEYS.CUSTOM_MAPS,
-      [LEGACY_STORAGE_KEYS.AI_SETTINGS]: KEYS.AI_SETTINGS,
-      [LEGACY_STORAGE_KEYS.AI_MAPS]: KEYS.AI_MAPS,
-    };
-
-    for (const [oldKey, newKey] of Object.entries(keyMapping)) {
-      if (legacyData[oldKey] !== undefined) {
-        migration[newKey] = legacyData[oldKey];
-      }
+/**
+ * Versions up to 2.0 stored SponsorBlock results among the AI maps, where they never
+ * expired and were labelled "AI". Drop them: they are fetched again on demand.
+ */
+export async function removeLegacySponsorBlockMaps() {
+  return withStorageLock(async () => {
+    const maps = await getAIMaps();
+    const kept = Object.entries(maps).filter(([, entry]) => entry.source !== 'sponsorblock');
+    if (kept.length < Object.keys(maps).length) {
+      await browserAPI?.storage?.local.set({ [KEYS.AI_MAPS]: Object.fromEntries(kept) });
     }
-
-    migration[KEYS.DATA_MIGRATED] = true;
-
-    await browserAPI.storage.local.set(migration);
-
-    // Clean up legacy keys
-    await browserAPI.storage.local.remove(legacyKeys);
-
-    console.log('[SkipLazier] Successfully migrated data from legacy storage keys');
-    return true;
-  } catch (error) {
-    console.error('[SkipLazier] Error during data migration:', error);
-    return false;
-  }
+  });
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -121,17 +151,19 @@ export async function getPreferences() {
  * @returns {Promise<Object>} Merged preferences
  */
 export async function setPreferences(prefs) {
-  try {
-    const current = await getPreferences();
-    const merged = { ...current, ...prefs };
-    if (browserAPI?.storage?.local) {
-      await browserAPI.storage.local.set({ [KEYS.PREFERENCES]: merged });
+  return withStorageLock(async () => {
+    try {
+      const current = await getPreferences();
+      const merged = { ...current, ...prefs };
+      if (browserAPI?.storage?.local) {
+        await browserAPI.storage.local.set({ [KEYS.PREFERENCES]: merged });
+      }
+      return merged;
+    } catch (error) {
+      console.error('[SkipLazier] Error writing preferences to storage:', error);
+      return { ...DEFAULT_PREFS, ...prefs };
     }
-    return merged;
-  } catch (error) {
-    console.error('[SkipLazier] Error writing preferences to storage:', error);
-    return { ...DEFAULT_PREFS, ...prefs };
-  }
+  });
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -164,20 +196,23 @@ export async function getUsage() {
 
 /**
  * Increment the skip counter. Returns the updated usage.
+ * @param {number} [delta=1] - Pass -1 when a skip is undone
  * @returns {Promise<{skipCount: number, aiScanCount: number, monthKey: string}>}
  */
-export async function incrementUsage() {
-  try {
-    const usage = await getUsage();
-    usage.skipCount += 1;
-    if (browserAPI?.storage?.local) {
-      await browserAPI.storage.local.set({ [KEYS.USAGE]: usage });
+export async function incrementUsage(delta = 1) {
+  return withStorageLock(async () => {
+    try {
+      const usage = await getUsage();
+      usage.skipCount = Math.max(0, usage.skipCount + delta);
+      if (browserAPI?.storage?.local) {
+        await browserAPI.storage.local.set({ [KEYS.USAGE]: usage });
+      }
+      return usage;
+    } catch (error) {
+      console.error('[SkipLazier] Error updating skip usage counter:', error);
+      return { skipCount: 1, aiScanCount: 0, monthKey: getCurrentMonthKey() };
     }
-    return usage;
-  } catch (error) {
-    console.error('[SkipLazier] Error updating skip usage counter:', error);
-    return { skipCount: 1, aiScanCount: 0, monthKey: getCurrentMonthKey() };
-  }
+  });
 }
 
 /**
@@ -185,17 +220,19 @@ export async function incrementUsage() {
  * @returns {Promise<Object>}
  */
 export async function incrementAIScanUsage() {
-  try {
-    const usage = await getUsage();
-    usage.aiScanCount = (usage.aiScanCount || 0) + 1;
-    if (browserAPI?.storage?.local) {
-      await browserAPI.storage.local.set({ [KEYS.USAGE]: usage });
+  return withStorageLock(async () => {
+    try {
+      const usage = await getUsage();
+      usage.aiScanCount = (usage.aiScanCount || 0) + 1;
+      if (browserAPI?.storage?.local) {
+        await browserAPI.storage.local.set({ [KEYS.USAGE]: usage });
+      }
+      return usage;
+    } catch (error) {
+      console.error('[SkipLazier] Error updating AI scan counter:', error);
+      return { skipCount: 0, aiScanCount: 1, monthKey: getCurrentMonthKey() };
     }
-    return usage;
-  } catch (error) {
-    console.error('[SkipLazier] Error updating AI scan counter:', error);
-    return { skipCount: 0, aiScanCount: 1, monthKey: getCurrentMonthKey() };
-  }
+  });
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -219,27 +256,29 @@ export async function getTimeSaved() {
 
 /**
  * Record seconds saved for a skip segment.
- * @param {number} seconds
+ * @param {number} seconds - Negative to take back an undone skip
  * @param {string} category
  * @returns {Promise<{totalSeconds: number, byCategory: Record<string, number>}>}
  */
 export async function recordTimeSaved(seconds, category) {
-  if (!seconds || seconds <= 0) return await getTimeSaved();
+  return withStorageLock(async () => {
+    if (!seconds) return await getTimeSaved();
 
-  try {
-    const stats = await getTimeSaved();
-    stats.totalSeconds = (stats.totalSeconds || 0) + seconds;
-    if (category) {
-      stats.byCategory[category] = (stats.byCategory[category] || 0) + seconds;
+    try {
+      const stats = await getTimeSaved();
+      stats.totalSeconds = Math.max(0, (stats.totalSeconds || 0) + seconds);
+      if (category) {
+        stats.byCategory[category] = Math.max(0, (stats.byCategory[category] || 0) + seconds);
+      }
+      if (browserAPI?.storage?.local) {
+        await browserAPI.storage.local.set({ [KEYS.TIME_SAVED]: stats });
+      }
+      return stats;
+    } catch (error) {
+      console.error('[SkipLazier] Error recording time saved analytics:', error);
+      return { totalSeconds: seconds, byCategory: { [category]: seconds } };
     }
-    if (browserAPI?.storage?.local) {
-      await browserAPI.storage.local.set({ [KEYS.TIME_SAVED]: stats });
-    }
-    return stats;
-  } catch (error) {
-    console.error('[SkipLazier] Error recording time saved analytics:', error);
-    return { totalSeconds: seconds, byCategory: { [category]: seconds } };
-  }
+  });
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -266,34 +305,37 @@ export async function getCustomSkipMaps() {
  * @param {string} platform
  * @param {string} videoId
  * @param {Object} segment
+ * @param {string} [title] - Video title shown in the saved maps list
  * @returns {Promise<Object>} Updated custom skip map entry
  */
-export async function saveCustomSegment(platform, videoId, segment) {
-  try {
-    const maps = await getCustomSkipMaps();
-    const key = `${platform}:${videoId}`;
+export async function saveCustomSegment(platform, videoId, segment, title = '') {
+  return withStorageLock(async () => {
+    try {
+      const maps = await getCustomSkipMaps();
+      const key = `${platform}:${videoId}`;
 
-    if (!maps[key]) {
-      maps[key] = {
-        platform,
-        videoId,
-        title: `Custom map for ${videoId}`,
-        segments: [],
-      };
+      if (!maps[key]) {
+        maps[key] = {
+          platform,
+          videoId,
+          title: title || `Custom map for ${videoId}`,
+          segments: [],
+        };
+      }
+
+      maps[key].segments.push(segment);
+      // Sort segments by startTime
+      maps[key].segments.sort((a, b) => a.startTime - b.startTime);
+
+      if (browserAPI?.storage?.local) {
+        await browserAPI.storage.local.set({ [KEYS.CUSTOM_MAPS]: maps });
+      }
+      return maps[key];
+    } catch (error) {
+      console.error('[SkipLazier] Error saving custom segment:', error);
+      throw error;
     }
-
-    maps[key].segments.push(segment);
-    // Sort segments by startTime
-    maps[key].segments.sort((a, b) => a.startTime - b.startTime);
-
-    if (browserAPI?.storage?.local) {
-      await browserAPI.storage.local.set({ [KEYS.CUSTOM_MAPS]: maps });
-    }
-    return maps[key];
-  } catch (error) {
-    console.error('[SkipLazier] Error saving custom segment:', error);
-    throw error;
-  }
+  });
 }
 
 /**
@@ -304,24 +346,80 @@ export async function saveCustomSegment(platform, videoId, segment) {
  * @returns {Promise<Object>} Updated custom skip map entry
  */
 export async function deleteCustomSegment(platform, videoId, segmentIndex) {
-  try {
-    const maps = await getCustomSkipMaps();
-    const key = `${platform}:${videoId}`;
+  return withStorageLock(async () => {
+    try {
+      const maps = await getCustomSkipMaps();
+      const key = `${platform}:${videoId}`;
 
-    if (maps[key] && Array.isArray(maps[key].segments)) {
-      maps[key].segments.splice(segmentIndex, 1);
-      if (maps[key].segments.length === 0) {
-        delete maps[key];
+      if (maps[key] && Array.isArray(maps[key].segments)) {
+        maps[key].segments.splice(segmentIndex, 1);
+        if (maps[key].segments.length === 0) {
+          delete maps[key];
+        }
+        if (browserAPI?.storage?.local) {
+          await browserAPI.storage.local.set({ [KEYS.CUSTOM_MAPS]: maps });
+        }
       }
-      if (browserAPI?.storage?.local) {
-        await browserAPI.storage.local.set({ [KEYS.CUSTOM_MAPS]: maps });
-      }
+      return maps[key] || { platform, videoId, segments: [] };
+    } catch (error) {
+      console.error('[SkipLazier] Error deleting custom segment:', error);
+      throw error;
     }
-    return maps[key] || { platform, videoId, segments: [] };
-  } catch (error) {
-    console.error('[SkipLazier] Error deleting custom segment:', error);
-    throw error;
-  }
+  });
+}
+
+/**
+ * Delete every custom segment of a video.
+ * @param {string} key - The platform:videoId key
+ */
+export async function deleteCustomMap(key) {
+  return withStorageLock(async () => {
+    const maps = await getCustomSkipMaps();
+    delete maps[key];
+    await browserAPI?.storage?.local.set({ [KEYS.CUSTOM_MAPS]: maps });
+  });
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Community segments (SponsorBlock)
+// ─────────────────────────────────────────────────────────────────────────────
+
+const SPONSORBLOCK_TTL_MS = 24 * 60 * 60 * 1000;
+const SPONSORBLOCK_MAX_ENTRIES = 300;
+
+/** @returns {Promise<Array<Object>|null>} Cached segments, or null when missing or stale */
+export async function getCachedSponsorBlock(videoId) {
+  const result = (await browserAPI?.storage?.local.get(KEYS.SPONSORBLOCK_CACHE)) || {};
+  const entry = result[KEYS.SPONSORBLOCK_CACHE]?.[videoId];
+  return entry && Date.now() - entry.fetchedAt < SPONSORBLOCK_TTL_MS ? entry.segments : null;
+}
+
+/** Cache a SponsorBlock answer (an empty one too), dropping the oldest entries. */
+export async function cacheSponsorBlock(videoId, segments) {
+  return withStorageLock(async () => {
+    const result = (await browserAPI?.storage?.local.get(KEYS.SPONSORBLOCK_CACHE)) || {};
+    const cache = { ...result[KEYS.SPONSORBLOCK_CACHE], [videoId]: { fetchedAt: Date.now(), segments } };
+    const newest = Object.entries(cache)
+      .sort((a, b) => b[1].fetchedAt - a[1].fetchedAt)
+      .slice(0, SPONSORBLOCK_MAX_ENTRIES);
+    await browserAPI?.storage?.local.set({ [KEYS.SPONSORBLOCK_CACHE]: Object.fromEntries(newest) });
+  });
+}
+
+/** IDs of community segments the user removed from a video. */
+export async function getHiddenSegments(key) {
+  const result = (await browserAPI?.storage?.local.get(KEYS.HIDDEN_SEGMENTS)) || {};
+  return result[KEYS.HIDDEN_SEGMENTS]?.[key] || [];
+}
+
+/** Hide a community segment, so it stays gone when SponsorBlock is queried again. */
+export async function hideSegment(key, seg) {
+  return withStorageLock(async () => {
+    const result = (await browserAPI?.storage?.local.get(KEYS.HIDDEN_SEGMENTS)) || {};
+    const hidden = result[KEYS.HIDDEN_SEGMENTS] || {};
+    hidden[key] = [...new Set([...(hidden[key] || []), segmentId(seg)])];
+    await browserAPI?.storage?.local.set({ [KEYS.HIDDEN_SEGMENTS]: hidden });
+  });
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -365,23 +463,25 @@ export async function setPremium(status) {
  * @returns {Promise<Object>}
  */
 export async function resetAIScanUsage() {
-  try {
-    const usage = await getUsage();
-    usage.aiScanCount = 0;
-    if (browserAPI?.storage?.local) {
-      await browserAPI.storage.local.set({ [KEYS.USAGE]: usage });
+  return withStorageLock(async () => {
+    try {
+      const usage = await getUsage();
+      usage.aiScanCount = 0;
+      if (browserAPI?.storage?.local) {
+        await browserAPI.storage.local.set({ [KEYS.USAGE]: usage });
+      }
+      return usage;
+    } catch (error) {
+      console.error('[SkipLazier] Error resetting AI scan count:', error);
+      return { skipCount: 0, aiScanCount: 0, monthKey: getCurrentMonthKey() };
     }
-    return usage;
-  } catch (error) {
-    console.error('[SkipLazier] Error resetting AI scan count:', error);
-    return { skipCount: 0, aiScanCount: 0, monthKey: getCurrentMonthKey() };
-  }
+  });
 }
 
 /**
  * Check if the free-tier AI scan limit has been reached.
  * Local Ollama/LM Studio models and Premium/Dev mode bypass limits.
- * @returns {Promise<{aiLimitReached: boolean, aiScanCount: number, maxAIScans: number, premium: boolean}>}
+ * @returns {Promise<{aiLimitReached: boolean, aiScanCount: number, maxAIScans: number, unlimited: false|'premium'|'local'|'dev'}>}
  */
 export async function checkAILimit() {
   try {
@@ -389,8 +489,12 @@ export async function checkAILimit() {
     const aiSettings = await getAISettings();
 
     // Bypass limit for Premium, Dev Mode, or Local AI models (Ollama/LM Studio)
-    if (premium || aiSettings.provider === 'local' || aiSettings.devUnlimited) {
-      return { aiLimitReached: false, aiScanCount: 0, maxAIScans: Infinity, premium: true };
+    let unlimited = false;
+    if (premium) unlimited = 'premium';
+    else if (aiSettings.provider === 'local') unlimited = 'local';
+    else if (aiSettings.devUnlimited && !PREMIUM_CONFIG.enabled) unlimited = 'dev';
+    if (unlimited) {
+      return { aiLimitReached: false, aiScanCount: 0, maxAIScans: Infinity, unlimited };
     }
 
     const usage = await getUsage();
@@ -398,11 +502,11 @@ export async function checkAILimit() {
       aiLimitReached: (usage.aiScanCount || 0) >= LIMITS.FREE_AI_SCANS_PER_MONTH,
       aiScanCount: usage.aiScanCount || 0,
       maxAIScans: LIMITS.FREE_AI_SCANS_PER_MONTH,
-      premium: false,
+      unlimited: false,
     };
   } catch (error) {
     console.error('[SkipLazier] Error checking AI scan limit:', error);
-    return { aiLimitReached: false, aiScanCount: 0, maxAIScans: LIMITS.FREE_AI_SCANS_PER_MONTH, premium: false };
+    return { aiLimitReached: false, aiScanCount: 0, maxAIScans: LIMITS.FREE_AI_SCANS_PER_MONTH, unlimited: false };
   }
 }
 
@@ -418,7 +522,12 @@ export async function getAISettings() {
   try {
     if (!browserAPI?.storage?.local) return { ...DEFAULT_AI_SETTINGS };
     const result = await browserAPI.storage.local.get(KEYS.AI_SETTINGS);
-    return { ...DEFAULT_AI_SETTINGS, ...(result[KEYS.AI_SETTINGS] || {}) };
+    const settings = { ...DEFAULT_AI_SETTINGS, ...(result[KEYS.AI_SETTINGS] || {}) };
+    if (settings.provider !== 'local') settings.model = resolveModel(settings.provider, settings.model);
+    if (settings.apiKey && !settings.apiKeys[settings.provider]) {
+      settings.apiKeys = { ...settings.apiKeys, [settings.provider]: settings.apiKey };
+    }
+    return settings;
   } catch (error) {
     console.error('[SkipLazier] Error reading AI settings from storage:', error);
     return { ...DEFAULT_AI_SETTINGS };
@@ -431,17 +540,19 @@ export async function getAISettings() {
  * @returns {Promise<Object>} Merged AI settings
  */
 export async function setAISettings(aiSettings) {
-  try {
-    const current = await getAISettings();
-    const merged = { ...current, ...aiSettings };
-    if (browserAPI?.storage?.local) {
-      await browserAPI.storage.local.set({ [KEYS.AI_SETTINGS]: merged });
+  return withStorageLock(async () => {
+    try {
+      const current = await getAISettings();
+      const merged = { ...current, ...aiSettings };
+      if (browserAPI?.storage?.local) {
+        await browserAPI.storage.local.set({ [KEYS.AI_SETTINGS]: merged });
+      }
+      return merged;
+    } catch (error) {
+      console.error('[SkipLazier] Error writing AI settings to storage:', error);
+      return { ...DEFAULT_AI_SETTINGS, ...aiSettings };
     }
-    return merged;
-  } catch (error) {
-    console.error('[SkipLazier] Error writing AI settings to storage:', error);
-    return { ...DEFAULT_AI_SETTINGS, ...aiSettings };
-  }
+  });
 }
 
 /**
@@ -467,19 +578,21 @@ export async function getAIMaps() {
  * @returns {Promise<Object>} Saved map entry
  */
 export async function saveAIMap(platform, videoId, mapEntry) {
-  try {
-    const maps = await getAIMaps();
-    const key = `${platform}:${videoId}`;
-    maps[key] = mapEntry;
+  return withStorageLock(async () => {
+    try {
+      const maps = await getAIMaps();
+      const key = `${platform}:${videoId}`;
+      maps[key] = mapEntry;
 
-    if (browserAPI?.storage?.local) {
-      await browserAPI.storage.local.set({ [KEYS.AI_MAPS]: maps });
+      if (browserAPI?.storage?.local) {
+        await browserAPI.storage.local.set({ [KEYS.AI_MAPS]: maps });
+      }
+      return mapEntry;
+    } catch (error) {
+      console.error('[SkipLazier] Error saving AI map entry:', error);
+      throw error;
     }
-    return mapEntry;
-  } catch (error) {
-    console.error('[SkipLazier] Error saving AI map entry:', error);
-    throw error;
-  }
+  });
 }
 
 /**
@@ -489,20 +602,22 @@ export async function saveAIMap(platform, videoId, mapEntry) {
  * @returns {Promise<boolean>}
  */
 export async function deleteAIMap(platform, videoId) {
-  try {
-    const maps = await getAIMaps();
-    const key = `${platform}:${videoId}`;
-    if (maps[key]) {
-      delete maps[key];
-      if (browserAPI?.storage?.local) {
-        await browserAPI.storage.local.set({ [KEYS.AI_MAPS]: maps });
+  return withStorageLock(async () => {
+    try {
+      const maps = await getAIMaps();
+      const key = `${platform}:${videoId}`;
+      if (maps[key]) {
+        delete maps[key];
+        if (browserAPI?.storage?.local) {
+          await browserAPI.storage.local.set({ [KEYS.AI_MAPS]: maps });
+        }
       }
+      return true;
+    } catch (error) {
+      console.error('[SkipLazier] Error deleting AI map:', error);
+      throw error;
     }
-    return true;
-  } catch (error) {
-    console.error('[SkipLazier] Error deleting AI map:', error);
-    throw error;
-  }
+  });
 }
 
 /**
@@ -513,24 +628,24 @@ export async function deleteAIMap(platform, videoId) {
  * @returns {Promise<Object>} Updated AI map entry
  */
 export async function deleteAISegment(platform, videoId, segmentIndex) {
-  try {
-    const maps = await getAIMaps();
-    const key = `${platform}:${videoId}`;
+  return withStorageLock(async () => {
+    try {
+      const maps = await getAIMaps();
+      const key = `${platform}:${videoId}`;
 
-    if (maps[key] && Array.isArray(maps[key].segments)) {
-      maps[key].segments.splice(segmentIndex, 1);
-      if (maps[key].segments.length === 0) {
-        delete maps[key];
+      if (maps[key] && Array.isArray(maps[key].segments)) {
+        // An emptied map is kept: it marks the video as already analyzed.
+        maps[key].segments.splice(segmentIndex, 1);
+        if (browserAPI?.storage?.local) {
+          await browserAPI.storage.local.set({ [KEYS.AI_MAPS]: maps });
+        }
       }
-      if (browserAPI?.storage?.local) {
-        await browserAPI.storage.local.set({ [KEYS.AI_MAPS]: maps });
-      }
+      return maps[key] || { platform, videoId, segments: [] };
+    } catch (error) {
+      console.error('[SkipLazier] Error deleting AI segment:', error);
+      throw error;
     }
-    return maps[key] || { platform, videoId, segments: [] };
-  } catch (error) {
-    console.error('[SkipLazier] Error deleting AI segment:', error);
-    throw error;
-  }
+  });
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -574,84 +689,71 @@ export async function getImportedMaps() {
  * @returns {Promise<{imported: number, skipped: number, errors: string[]}>}
  */
 export async function importMaps(bundle) {
-  const result = { imported: 0, skipped: 0, errors: [] };
+  return withStorageLock(async () => {
+    const result = { imported: 0, skipped: 0, errors: [] };
 
-  try {
-    if (!bundle || typeof bundle !== 'object') {
-      result.errors.push('Invalid import bundle format');
+    try {
+      if (!bundle || typeof bundle !== 'object') {
+        result.errors.push('Invalid import bundle format');
+        return result;
+      }
+
+      const maps = bundle.maps || bundle;
+      if (typeof maps !== 'object' || Array.isArray(maps)) {
+        result.errors.push('Bundle must contain a "maps" object');
+        return result;
+      }
+
+      const existing = await getImportedMaps();
+
+      for (const [key, entry] of Object.entries(maps)) {
+        const separator = key.indexOf(':');
+        if (separator < 1 || separator === key.length - 1) {
+          result.skipped++;
+          result.errors.push(`Skipped "${key}": key must look like "platform:videoId"`);
+          continue;
+        }
+
+        const validSegments = sanitizeSegments(entry?.segments);
+        if (validSegments.length === 0) {
+          result.skipped++;
+          result.errors.push(`Skipped "${key}": no valid segments`);
+          continue;
+        }
+
+        if (existing[key]) {
+          existing[key].segments = unionSegments(existing[key].segments, validSegments);
+        } else {
+          existing[key] = {
+            platform: key.slice(0, separator),
+            videoId: key.slice(separator + 1),
+            title: String(entry.title || ''),
+            segments: validSegments,
+            source: 'imported',
+            importedAt: new Date().toISOString(),
+          };
+        }
+
+        result.imported++;
+      }
+
+      if (browserAPI?.storage?.local) {
+        await browserAPI.storage.local.set({ [KEYS.IMPORTED_MAPS]: existing });
+
+        // Update collection metadata
+        const meta = await getCollectionMeta();
+        meta.totalImported = Object.keys(existing).length;
+        meta.lastImportDate = new Date().toISOString();
+        await browserAPI.storage.local.set({ [KEYS.COLLECTION_META]: meta });
+      }
+
+      return result;
+    } catch (error) {
+      console.error('[SkipLazier] Error importing maps:', error);
+      result.errors.push(error.message);
       return result;
     }
-
-    const maps = bundle.maps || bundle;
-    if (typeof maps !== 'object') {
-      result.errors.push('Bundle must contain a "maps" object');
-      return result;
-    }
-
-    const existing = await getImportedMaps();
-
-    for (const [key, entry] of Object.entries(maps)) {
-      // Validate entry structure
-      if (!entry || !Array.isArray(entry.segments)) {
-        result.skipped++;
-        result.errors.push(`Skipped "${key}": missing segments array`);
-        continue;
-      }
-
-      // Validate segments
-      const validSegments = entry.segments.filter((seg) => {
-        if (typeof seg.startTime !== 'number' || typeof seg.endTime !== 'number') return false;
-        if (seg.startTime < 0 || seg.endTime <= seg.startTime) return false;
-        if (seg.category && !CATEGORY_IDS.includes(seg.category)) return false;
-        return true;
-      });
-
-      if (validSegments.length === 0) {
-        result.skipped++;
-        result.errors.push(`Skipped "${key}": no valid segments`);
-        continue;
-      }
-
-      // Merge: if key already exists, append new non-duplicate segments
-      if (existing[key]) {
-        const existingTimes = new Set(
-          existing[key].segments.map((s) => `${s.startTime}-${s.endTime}-${s.category}`)
-        );
-        const newSegs = validSegments.filter(
-          (s) => !existingTimes.has(`${s.startTime}-${s.endTime}-${s.category}`)
-        );
-        existing[key].segments.push(...newSegs);
-        existing[key].segments.sort((a, b) => a.startTime - b.startTime);
-      } else {
-        existing[key] = {
-          platform: entry.platform || key.split(':')[0] || 'generic',
-          videoId: entry.videoId || key.split(':')[1] || key,
-          title: entry.title || '',
-          segments: validSegments.sort((a, b) => a.startTime - b.startTime),
-          source: 'imported',
-          importedAt: new Date().toISOString(),
-        };
-      }
-
-      result.imported++;
-    }
-
-    if (browserAPI?.storage?.local) {
-      await browserAPI.storage.local.set({ [KEYS.IMPORTED_MAPS]: existing });
-
-      // Update collection metadata
-      const meta = await getCollectionMeta();
-      meta.totalImported = Object.keys(existing).length;
-      meta.lastImportDate = new Date().toISOString();
-      await browserAPI.storage.local.set({ [KEYS.COLLECTION_META]: meta });
-    }
-
-    return result;
-  } catch (error) {
-    console.error('[SkipLazier] Error importing maps:', error);
-    result.errors.push(error.message);
-    return result;
-  }
+  });
 }
 
 /**
@@ -659,56 +761,60 @@ export async function importMaps(bundle) {
  * @returns {Promise<Object>} Export bundle
  */
 export async function exportMaps() {
-  try {
-    const custom = await getCustomSkipMaps();
-    const ai = await getAIMaps();
-    const imported = await getImportedMaps();
+  return withStorageLock(async () => {
+    try {
+      const custom = await getCustomSkipMaps();
+      const ai = await getAIMaps();
+      const imported = await getImportedMaps();
 
-    const allMaps = {};
+      const allMaps = {};
 
-    // Merge all sources, tagging each entry with its source
-    for (const [key, entry] of Object.entries(custom)) {
-      allMaps[key] = { ...entry, source: 'custom' };
-    }
-    for (const [key, entry] of Object.entries(ai)) {
-      if (!allMaps[key]) {
-        allMaps[key] = { ...entry, source: 'ai' };
-      } else {
-        // Merge AI segments into existing
-        const existingTimes = new Set(
-          allMaps[key].segments.map((s) => `${s.startTime}-${s.endTime}`)
-        );
-        const newSegs = entry.segments.filter(
-          (s) => !existingTimes.has(`${s.startTime}-${s.endTime}`)
-        );
-        allMaps[key].segments.push(...newSegs);
-        allMaps[key].segments.sort((a, b) => a.startTime - b.startTime);
+      // Merge all sources; a video present in several keeps the segments of each
+      for (const [source, maps] of Object.entries({ custom, ai, imported })) {
+        for (const [key, entry] of Object.entries(maps)) {
+          if (!entry.segments?.length) continue;
+          if (allMaps[key]) {
+            allMaps[key].segments = unionSegments(allMaps[key].segments, entry.segments);
+          } else {
+            allMaps[key] = { ...entry, source };
+          }
+        }
       }
-    }
-    for (const [key, entry] of Object.entries(imported)) {
-      if (!allMaps[key]) {
-        allMaps[key] = { ...entry, source: 'imported' };
+
+      // Update export metadata
+      if (browserAPI?.storage?.local) {
+        const meta = await getCollectionMeta();
+        meta.lastExportDate = new Date().toISOString();
+        await browserAPI.storage.local.set({ [KEYS.COLLECTION_META]: meta });
       }
-    }
 
-    // Update export metadata
-    if (browserAPI?.storage?.local) {
-      const meta = await getCollectionMeta();
-      meta.lastExportDate = new Date().toISOString();
-      await browserAPI.storage.local.set({ [KEYS.COLLECTION_META]: meta });
+      return {
+        version: '2.0.0',
+        exportedAt: new Date().toISOString(),
+        exportedBy: `SkipLazier v${browserAPI?.runtime?.getManifest?.().version || ''}`,
+        mapCount: Object.keys(allMaps).length,
+        maps: allMaps,
+      };
+    } catch (error) {
+      console.error('[SkipLazier] Error exporting maps:', error);
+      throw error;
     }
+  });
+}
 
-    return {
-      version: '2.0.0',
-      exportedAt: new Date().toISOString(),
-      exportedBy: 'SkipLazier v2.0.0',
-      mapCount: Object.keys(allMaps).length,
-      maps: allMaps,
-    };
-  } catch (error) {
-    console.error('[SkipLazier] Error exporting maps:', error);
-    throw error;
-  }
+/**
+ * Delete one segment of an imported map (and the map once it is empty).
+ * @param {string} key - The platform:videoId key
+ * @param {number} segmentIndex
+ */
+export async function deleteImportedSegment(key, segmentIndex) {
+  return withStorageLock(async () => {
+    const maps = await getImportedMaps();
+    if (!maps[key]) return;
+    maps[key].segments.splice(segmentIndex, 1);
+    if (maps[key].segments.length === 0) delete maps[key];
+    await browserAPI?.storage?.local.set({ [KEYS.IMPORTED_MAPS]: maps });
+  });
 }
 
 /**
@@ -717,23 +823,36 @@ export async function exportMaps() {
  * @returns {Promise<boolean>}
  */
 export async function deleteImportedMap(key) {
-  try {
-    const maps = await getImportedMaps();
-    if (maps[key]) {
-      delete maps[key];
-      if (browserAPI?.storage?.local) {
-        await browserAPI.storage.local.set({ [KEYS.IMPORTED_MAPS]: maps });
+  return withStorageLock(async () => {
+    try {
+      const maps = await getImportedMaps();
+      if (maps[key]) {
+        delete maps[key];
+        if (browserAPI?.storage?.local) {
+          await browserAPI.storage.local.set({ [KEYS.IMPORTED_MAPS]: maps });
 
-        const meta = await getCollectionMeta();
-        meta.totalImported = Object.keys(maps).length;
-        await browserAPI.storage.local.set({ [KEYS.COLLECTION_META]: meta });
+          const meta = await getCollectionMeta();
+          meta.totalImported = Object.keys(maps).length;
+          await browserAPI.storage.local.set({ [KEYS.COLLECTION_META]: meta });
+        }
       }
+      return true;
+    } catch (error) {
+      console.error('[SkipLazier] Error deleting imported map:', error);
+      throw error;
     }
-    return true;
-  } catch (error) {
-    console.error('[SkipLazier] Error deleting imported map:', error);
-    throw error;
-  }
+  });
+}
+
+/**
+ * Remember all saved rules so that a deletion can be undone.
+ * @returns {Promise<() => Promise<void>>} Restores the rules as they were
+ */
+export async function snapshotMaps() {
+  const keys = [KEYS.CUSTOM_MAPS, KEYS.AI_MAPS, KEYS.IMPORTED_MAPS, KEYS.HIDDEN_SEGMENTS];
+  const saved = await browserAPI.storage.local.get(keys);
+  return () => withStorageLock(() =>
+    browserAPI.storage.local.set(Object.fromEntries(keys.map((key) => [key, saved[key] ?? {}]))));
 }
 
 // Re-export constants & API handle

@@ -1,6 +1,6 @@
 {
   "name": "skiplazier",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "SkipLazier — Smart video skipper for any platform. Skip intros, recaps, filler, sponsors, and more.",
   "type": "module",
   "scripts": {
@@ -9,9 +9,15 @@
     "build:firefox": "node scripts/build.js --browser=firefox",
     "build:all": "node scripts/build.js --browser=all",
     "dev": "node scripts/build.js --browser=chrome --dev",
-    "dev:watch": "node scripts/build.js --browser=chrome --dev --watch"
+    "dev:watch": "node scripts/build.js --browser=chrome --dev --watch",
+    "test": "node --test tests/unit/*.test.js",
+    "test:e2e": "npm run build:chrome && node --test tests/e2e/*.test.js"
   },
   "devDependencies": {
-    "esbuild": "^0.25.0"
+    "esbuild": "^0.25.0",
+    "playwright-core": "^1.66.1"
+  },
+  "engines": {
+    "node": ">=20"
   }
 }

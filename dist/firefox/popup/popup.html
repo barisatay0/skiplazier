@@ -7,409 +7,249 @@
   <link rel="stylesheet" href="popup.css" />
 </head>
 <body>
-  <div class="popup-container">
+  <header class="header">
+    <svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
+      <rect width="32" height="32" rx="7" fill="var(--accent)" />
+      <g fill="none" stroke="var(--onAccent)" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M6 19.5C8.5 9.5 19 7.5 24.5 16.5" /><path d="M25.8 10.2V17.6H18.4" />
+      </g>
+      <rect x="11.5" y="21" width="9" height="5" rx="2.5" fill="var(--onAccent)" />
+    </svg>
+    <h1>SkipLazier</h1>
+    <label class="master">
+      <span id="master-state">On</span>
+      <input class="switch" type="checkbox" id="master-toggle" data-pref="enabled" aria-label="SkipLazier" />
+    </label>
+  </header>
 
-    <!-- ─── HEADER ─── -->
-    <header class="header">
-      <div class="header-brand">
-        <div class="header-logo" aria-hidden="true">
-          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-        </div>
-        <div class="header-text">
-          <h1 class="header-title">SkipLazier</h1>
-          <p class="header-tagline">AI Smart Skip &amp; Guard</p>
-        </div>
-      </div>
-      <div class="header-actions">
-        <select id="theme-selector" class="theme-select" title="Select UI Theme">
-          <option value="dark">🛡 Dark Neon</option>
-          <option value="github">❖ GitHub</option>
-          <option value="gitea">☕ Gitea</option>
-          <option value="youtube">▶ YouTube</option>
-          <option value="netflix">🎬 Netflix</option>
-          <option value="amazon">📦 Prime Video</option>
-          <option value="disney">✦ Disney+</option>
-          <option value="starwars">⚔ Star Wars</option>
-          <option value="cyberpunk">⚡ Cyberpunk</option>
-          <option value="dracula">☾ Dracula</option>
-          <option value="nord">❄ Nord Frost</option>
-          <option value="monokai">❖ Monokai</option>
-          <option value="matrix">▤ Matrix</option>
-          <option value="sunset">☼ Sunset Glow</option>
-        </select>
-        <div class="master-toggle" id="master-toggle-wrap">
-          <label class="toggle-switch" for="master-toggle" title="Master Shield On/Off">
-            <input type="checkbox" id="master-toggle" />
-            <span class="toggle-slider"></span>
-          </label>
-        </div>
-      </div>
-    </header>
+  <div class="tabs" role="tablist" aria-label="Sections">
+    <button class="tab" id="for-video" role="tab" aria-controls="tab-video" aria-selected="true" type="button">Video</button>
+    <button class="tab" id="for-filters" role="tab" aria-controls="tab-filters" aria-selected="false" tabindex="-1" type="button">Filters</button>
+    <button class="tab" id="for-stats" role="tab" aria-controls="tab-stats" aria-selected="false" tabindex="-1" type="button">Stats</button>
+    <button class="tab" id="for-settings" role="tab" aria-controls="tab-settings" aria-selected="false" tabindex="-1" type="button">Settings</button>
+  </div>
 
-    <!-- ─── LIVE STREAMING CONTEXT PILL ─── -->
-    <div class="active-context" id="active-context">
-      <span class="context-dot" id="context-dot"></span>
-      <span class="context-text" id="context-text">Detecting player...</span>
-    </div>
-
-    <!-- ─── NAVIGATION TABS ─── -->
-    <nav class="nav-tabs" role="tablist">
-      <button class="nav-tab active" data-tab="tab-filters" role="tab" aria-selected="true" type="button">
-        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right:4px; vertical-align:-2px;"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>Filters
-      </button>
-      <button class="nav-tab" data-tab="tab-insights" role="tab" aria-selected="false" type="button">
-        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right:4px; vertical-align:-2px;"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>Insights
-      </button>
-      <button class="nav-tab" data-tab="tab-custom" role="tab" aria-selected="false" type="button">
-        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right:4px; vertical-align:-2px;"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>Rules &amp; Maps
-      </button>
-      <button class="nav-tab" data-tab="tab-settings" role="tab" aria-selected="false" type="button">
-        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right:4px; vertical-align:-2px;"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>Settings
-      </button>
-    </nav>
-
-    <!-- ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-       TAB 1: FILTERS & MODES
-       ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ -->
-    <section class="tab-panel active" id="tab-filters" role="tabpanel">
-      <!-- CATEGORY TOGGLES -->
-      <section class="categories" id="categories-section" aria-label="Skip categories">
-        <!-- Injected by popup.js -->
-      </section>
-
-      <!-- ADVANCED SKIP OPTIONS -->
-      <section class="options-group">
-        <div class="group-title">Skip Mode</div>
-        <div class="segmented-control">
-          <label class="segmented-option">
-            <input type="radio" name="skipMode" value="auto" id="mode-auto" checked />
-            <span class="segmented-label">
-              <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" style="margin-right:4px; vertical-align:-2px;"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>Auto Skip
-            </span>
-          </label>
-          <label class="segmented-option">
-            <input type="radio" name="skipMode" value="prompt" id="mode-prompt" />
-            <span class="segmented-label">
-              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right:4px; vertical-align:-2px;"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>Prompt First
-            </span>
-          </label>
-        </div>
-
-        <div class="toggle-row">
-          <div class="toggle-row-info">
-            <span class="toggle-row-label">
-              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right:5px; vertical-align:-2px;"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>Mute Horror Audio
-            </span>
-            <span class="toggle-row-sub">Dampen spikes during jumpscares</span>
-          </div>
-          <label class="toggle-switch" for="toggle-mute">
-            <input type="checkbox" id="toggle-mute" />
-            <span class="toggle-slider"></span>
-          </label>
-        </div>
-
-        <div class="group-title" style="margin-top: 12px;">Display &amp; Overlay Options</div>
-        <div class="toggle-row">
-          <div class="toggle-row-info">
-            <span class="toggle-row-label">
-              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right:5px; vertical-align:-2px;"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>Video Timeline Markers
-            </span>
-            <span class="toggle-row-sub">Show visual skip markers on video scrubber bar</span>
-          </div>
-          <label class="toggle-switch" for="toggle-timeline-markers">
-            <input type="checkbox" id="toggle-timeline-markers" checked />
-            <span class="toggle-slider"></span>
-          </label>
-        </div>
-
-        <div class="toggle-row">
-          <div class="toggle-row-info">
-            <span class="toggle-row-label">
-              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right:5px; vertical-align:-2px;"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>On-Screen Buttons &amp; Toasts
-            </span>
-            <span class="toggle-row-sub">Show skip notification cards &amp; prompt buttons</span>
-          </div>
-          <label class="toggle-switch" for="toggle-overlay-ui">
-            <input type="checkbox" id="toggle-overlay-ui" checked />
-            <span class="toggle-slider"></span>
-          </label>
-        </div>
-      </section>
-    </section>
-
-    <!-- ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-       TAB 2: INSIGHTS & TIME SAVED
-       ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ -->
-    <section class="tab-panel" id="tab-insights" role="tabpanel">
-      <div class="stat-hero">
-        <div class="stat-hero-number" id="total-time-saved">0 mins</div>
-        <div class="stat-hero-label">Total Time Saved by SkipLazier</div>
+  <main>
+    <!-- ─── VIDEO: what happens in the video of this tab ─── -->
+    <section class="panel" id="tab-video" role="tabpanel" aria-labelledby="for-video">
+      <div class="empty" id="no-video" hidden>
+        <h2>No video on this page</h2>
+        <p>Open a video on YouTube, Netflix, Prime Video or another site, and the parts to skip show up here.</p>
+        <button class="btn" id="btn-reload" type="button">Reload page</button>
+        <p class="hint">Video already open? Pages from before SkipLazier was installed need one reload.</p>
       </div>
 
-      <!-- USAGE METER -->
-      <section class="usage-section" id="usage-section" aria-label="Usage meter">
-        <div class="usage-header">
-          <span class="usage-label">AI Scans</span>
-          <span class="usage-count" id="usage-count">0 / 15 used</span>
-        </div>
-        <div class="usage-bar-track">
-          <div class="usage-bar-fill" id="usage-bar-fill" role="progressbar"
-               aria-valuenow="0" aria-valuemin="0" aria-valuemax="15"
-               style="width: 0%"></div>
-        </div>
-        <p class="usage-hint" id="usage-hint"></p>
-      </section>
+      <div id="has-video" hidden>
+        <h2 class="video-title" id="video-title"></h2>
+        <p class="video-source" id="video-source"></p>
 
-      <!-- CATEGORY TIME BREAKDOWN -->
-      <div class="breakdown-section">
-        <div class="group-title">Time Saved by Category</div>
-        <div class="breakdown-list" id="category-breakdown">
-          <!-- Injected dynamically by popup.js -->
+        <div class="timeline" id="timeline" aria-hidden="true"></div>
+        <div class="timeline-ends" aria-hidden="true"><span id="time-now">0:00</span><span id="time-end"></span></div>
+
+        <p class="summary" id="summary" role="status"></p>
+        <ul class="rows" id="segment-list"></ul>
+
+        <div class="actions">
+          <button class="btn" id="btn-show-form" type="button" aria-expanded="false" aria-controls="custom-skip-form">Add a skip</button>
+          <button class="btn" id="btn-ai-scan" type="button">Scan with AI</button>
         </div>
-      </div>
-    </section>
+        <p class="hint" id="scan-hint" role="status"></p>
 
-    <!-- ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-       TAB 3: RULES & MAPS MANAGER
-       ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ -->
-    <section class="tab-panel" id="tab-custom" role="tabpanel">
-      <div class="options-group" id="active-maps-section">
-        <div class="group-title">Active Video Rules &amp; Maps</div>
-        <div class="custom-segments-list" id="custom-segments-list">
-          <!-- Injected dynamically by popup.js -->
-        </div>
-      </div>
-
-      <div class="options-group">
-        <div class="group-title">Add Custom Skip Rule</div>
-        <p class="custom-intro">Add a custom skip timestamp for the active video:</p>
-
-        <form class="custom-form" id="custom-skip-form">
-          <div class="form-row">
-            <div class="form-field">
-              <label for="custom-start">Start (mm:ss)</label>
-              <input type="text" id="custom-start" placeholder="01:30" required />
+        <form class="card form" id="custom-skip-form" hidden novalidate>
+          <div class="pair">
+            <div class="field">
+              <label for="custom-start">From</label>
+              <div class="with-button">
+                <input type="text" id="custom-start" placeholder="1:30" autocomplete="off" />
+                <button class="btn-now" type="button" data-target="custom-start" aria-label="Start at the current position">Now</button>
+              </div>
             </div>
-            <div class="form-field">
-              <label for="custom-end">End (mm:ss)</label>
-              <input type="text" id="custom-end" placeholder="02:15" required />
+            <div class="field">
+              <label for="custom-end">To</label>
+              <div class="with-button">
+                <input type="text" id="custom-end" placeholder="2:15" autocomplete="off" />
+                <button class="btn-now" type="button" data-target="custom-end" aria-label="End at the current position">Now</button>
+              </div>
             </div>
           </div>
-
-          <div class="form-field">
-            <label for="custom-category">Category</label>
-            <select id="custom-category">
-              <option value="filler">💤 Filler &amp; Fluff</option>
-              <option value="intro">🎬 Intro &amp; Opening Credits</option>
-              <option value="outro">🔚 Outro &amp; End Credits</option>
-              <option value="recap">⏪ Recap &amp; Previously On</option>
-              <option value="sponsor">📢 Sponsor &amp; Ad Reads</option>
-              <option value="gore">🩸 Gore &amp; Violence</option>
-              <option value="horror">👻 Horror &amp; Jumpscares</option>
-              <option value="nsfw">🔞 NSFW / Explicit</option>
-            </select>
+          <div class="field">
+            <label for="custom-category">What is it?</label>
+            <select id="custom-category"></select>
           </div>
-
-          <div class="form-field">
-            <label for="custom-label">Description (Optional)</label>
-            <input type="text" id="custom-label" placeholder="e.g. Boring intro / sketch transition" />
+          <div class="field">
+            <label for="custom-label">Note (optional)</label>
+            <input type="text" id="custom-label" autocomplete="off" />
           </div>
-
-          <button class="btn-submit-custom" type="submit" id="btn-add-segment">
-            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right:6px; vertical-align:-2px;"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>Add Skip Segment
-          </button>
+          <p class="error" id="custom-error" role="alert" hidden></p>
+          <button class="btn primary" id="btn-add-segment" type="submit">Save skip</button>
+          <p class="hint">You can close this window between the two times. What you entered stays.</p>
         </form>
-
-        <div class="custom-status" id="custom-status"></div>
-      </div>
-
-      <div class="options-group">
-        <div class="group-title">Import &amp; Export Data</div>
-        <p class="custom-intro">Share, backup, or load skip rule JSON bundles.</p>
-        <div class="settings-actions">
-          <label for="import-file" class="btn-secondary" style="text-align: center; cursor: pointer;">
-            Import JSON
-            <input type="file" id="import-file" accept=".json" style="display: none;" />
-          </label>
-          <button class="btn-secondary" id="btn-export-maps" type="button">Export All</button>
-        </div>
-        <div class="custom-status" id="collection-status"></div>
-      </div>
-
-      <div class="options-group" id="global-maps-section">
-        <div class="group-title">Saved AI &amp; Custom Maps</div>
-        <div class="custom-segments-list" id="global-maps-list">
-          <!-- Injected dynamically by popup.js -->
-        </div>
-      </div>
-
-      <div class="options-group">
-        <div class="group-title">Imported Maps</div>
-        <div class="custom-segments-list" id="imported-maps-list">
-          <!-- Injected dynamically by popup.js -->
-        </div>
-      </div>
-
-      <div class="options-group disabled-ui">
-        <div class="group-title">Community Maps</div>
-        <div class="community-placeholder">
-          <p>Coming Soon — Share &amp; discover skip maps from the community</p>
-        </div>
       </div>
     </section>
 
-    <!-- ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-       TAB 5: AI SETTINGS & CONFIGURATION
-       ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ -->
-    <section class="tab-panel" id="tab-settings" role="tabpanel">
-      <div class="options-group">
-        <div class="group-title">AI Smart Skipping</div>
-        
-        <div class="toggle-row">
-          <div class="toggle-row-info">
-            <span class="toggle-row-label">Enable AI Skip Detection</span>
-            <span class="toggle-row-sub">Use AI to generate skip timestamps</span>
-          </div>
-          <label class="toggle-switch" for="toggle-ai-enabled">
-            <input type="checkbox" id="toggle-ai-enabled" />
-            <span class="toggle-slider"></span>
-          </label>
-        </div>
+    <!-- ─── FILTERS: what to skip, and how ─── -->
+    <section class="panel" id="tab-filters" role="tabpanel" aria-labelledby="for-filters" hidden>
+      <fieldset class="segmented">
+        <legend>When a part comes up</legend>
+        <label><input type="radio" name="skipMode" value="auto" id="mode-auto" /><span>Skip it</span></label>
+        <label><input type="radio" name="skipMode" value="prompt" id="mode-prompt" /><span>Ask me first</span></label>
+      </fieldset>
+      <p class="hint">On the video, press <kbd>U</kbd> to undo a skip and <kbd>Shift</kbd> <kbd>S</kbd> to accept one.</p>
 
-        <div class="toggle-row">
-          <div class="toggle-row-info">
-            <span class="toggle-row-label">Auto-Analyze Videos</span>
-            <span class="toggle-row-sub">Scan unmapped videos on load</span>
-          </div>
-          <label class="toggle-switch" for="toggle-ai-auto">
-            <input type="checkbox" id="toggle-ai-auto" />
-            <span class="toggle-slider"></span>
-          </label>
-        </div>
+      <h2>Pacing</h2>
+      <div class="card rows" id="filters-pacing"></div>
+
+      <h2>Sensitive scenes</h2>
+      <div class="card rows" id="filters-sensitive">
+        <label class="row">
+          <span class="row-text">
+            <span class="row-title">Mute gore and horror</span>
+            <span class="row-sub">For scenes you have not set to skip</span>
+          </span>
+          <input class="switch" type="checkbox" id="toggle-mute" data-pref="muteJumpscares" />
+        </label>
       </div>
+    </section>
 
-      <div class="options-group">
-        <div class="group-title">AI Provider Config</div>
+    <!-- ─── STATS ─── -->
+    <section class="panel" id="tab-stats" role="tabpanel" aria-labelledby="for-stats" hidden>
+      <div class="empty" id="no-stats">
+        <h2>Nothing skipped yet</h2>
+        <p>After the first skip, the time you got back is counted here.</p>
+      </div>
+      <div id="has-stats" hidden>
+        <p class="total" id="total-time-saved"></p>
+        <p class="total-label">of video you did not have to sit through</p>
+        <div class="share" id="stats-share" aria-hidden="true"></div>
+        <ul class="rows" id="stats-list"></ul>
+      </div>
+    </section>
 
-        <div class="form-field">
-          <label for="ai-provider">AI Provider</label>
+    <!-- ─── SETTINGS ─── -->
+    <section class="panel" id="tab-settings" role="tabpanel" aria-labelledby="for-settings" hidden>
+      <details class="card">
+        <summary><span>Theme</span><span class="value" id="value-theme"></span></summary>
+        <div class="themes" id="theme-list" role="radiogroup" aria-label="Theme"></div>
+      </details>
+
+      <details class="card" id="settings-ai">
+        <summary><span>AI detection</span><span class="value" id="value-ai"></span></summary>
+        <p class="hint">Finds parts to skip from a video's transcript, with your own API key or a model on your computer.</p>
+        <label class="row">
+          <span class="row-text">
+            <span class="row-title">Scan new videos automatically</span>
+            <span class="row-sub">Only when nothing else is known about the video</span>
+          </span>
+          <input class="switch" type="checkbox" id="toggle-ai-auto" />
+        </label>
+        <div class="field">
+          <label for="ai-provider">Provider</label>
           <select id="ai-provider">
-            <option value="gemini">Google Gemini API (Recommended)</option>
-            <option value="groq">Groq Cloud API (⚡ Ultra Fast)</option>
-            <option value="anthropic">Anthropic Claude API</option>
-            <option value="openai">OpenAI API</option>
-            <option value="local">Local AI / Ollama / LM Studio (Custom)</option>
+            <option value="gemini">Google Gemini (recommended)</option>
+            <option value="groq">Groq</option>
+            <option value="anthropic">Anthropic Claude</option>
+            <option value="openai">OpenAI</option>
+            <option value="local">On my computer (Ollama, LM Studio)</option>
           </select>
         </div>
-
-        <div class="form-field" id="wrap-ai-model">
-          <label for="ai-model">AI Model</label>
-          <select id="ai-model">
-            <!-- Populated dynamically by popup.js -->
-          </select>
+        <div class="field" id="wrap-custom-endpoint">
+          <label for="ai-custom-endpoint">Server address</label>
+          <input type="text" id="ai-custom-endpoint" placeholder="http://localhost:11434/v1" autocomplete="off" />
         </div>
-
-        <div class="form-field" id="wrap-custom-endpoint" style="display: none;">
-          <label for="ai-custom-endpoint">Custom Base URL</label>
-          <input type="text" id="ai-custom-endpoint" placeholder="http://localhost:11434/v1" />
+        <div class="field" id="wrap-ai-model">
+          <label for="ai-model">Model</label>
+          <select id="ai-model"></select>
         </div>
-
-        <div class="form-field" id="wrap-custom-model" style="display: none;">
-          <label for="ai-custom-model">Custom Model Identifier</label>
-          <input type="text" id="ai-custom-model" placeholder="llama3.2 / mistral / qwen2.5" />
+        <div class="field" id="wrap-custom-model">
+          <label for="ai-custom-model">Model ID</label>
+          <input type="text" id="ai-custom-model" placeholder="llama3.2" autocomplete="off" />
         </div>
-
-        <div class="form-field" id="wrap-api-key">
-          <label for="ai-api-key">API Key</label>
-          <div class="api-key-input-wrap">
-            <input type="password" id="ai-api-key" placeholder="API Key (optional for local Ollama)" autocomplete="off" />
-            <button class="btn-toggle-key-visibility" id="btn-toggle-key" type="button" title="Show/Hide API Key">👁</button>
+        <div class="field">
+          <div class="label-line">
+            <label for="ai-api-key">API key</label>
+            <a id="key-link" target="_blank" rel="noopener">Get a key</a>
+          </div>
+          <div class="with-button">
+            <input type="password" id="ai-api-key" autocomplete="off" />
+            <button class="btn-now" id="btn-toggle-key" type="button" aria-label="Show API key">Show</button>
           </div>
         </div>
-
-        <div class="settings-actions">
-          <button class="btn-secondary" id="btn-test-ai-key" type="button">Test API Key</button>
-          <button class="btn-submit-custom" id="btn-save-ai-settings" type="button">Save AI Settings</button>
+        <div class="actions">
+          <button class="btn" id="btn-test-ai-key" type="button">Test connection</button>
+          <button class="btn primary" id="btn-save-ai-settings" type="button">Save</button>
         </div>
-
-        <div class="custom-status" id="ai-settings-status"></div>
-      </div>
-
-      <div class="options-group">
-        <div class="group-title">Developer &amp; Testing Controls</div>
-        <div class="toggle-row">
-          <div class="toggle-row-info">
-            <span class="toggle-row-label">Dev Test Mode (Unlimited AI)</span>
-            <span class="toggle-row-sub">Bypass 5 scans/month limit for testing</span>
-          </div>
-          <label class="toggle-switch" for="toggle-dev-unlimited">
-            <input type="checkbox" id="toggle-dev-unlimited" />
-            <span class="toggle-slider"></span>
-          </label>
+        <div id="usage-section">
+          <div class="meter" id="usage-meter" role="progressbar" aria-label="AI scans used" aria-valuemin="0"><i id="usage-bar-fill"></i></div>
+          <p class="hint" id="usage-hint"></p>
         </div>
-        <button class="btn-secondary" id="btn-reset-ai-counter" type="button" style="margin-top: 8px; width: 100%;">
-          🔄 Reset AI Scan Counter (0 / 15)
-        </button>
+      </details>
+
+      <details class="card">
+        <summary><span>YouTube community skips</span><span class="value" id="value-sponsorblock"></span></summary>
+        <label class="row">
+          <span class="row-text">
+            <span class="row-title">Use SponsorBlock</span>
+            <span class="row-sub">Times submitted by viewers. Only a short hash of the video ID is sent.</span>
+          </span>
+          <input class="switch" type="checkbox" id="toggle-sponsorblock" data-pref="useSponsorBlock" />
+        </label>
+      </details>
+
+      <details class="card">
+        <summary><span>On the video</span><span class="value" id="value-display"></span></summary>
+        <label class="row">
+          <span class="row-text">
+            <span class="row-title">Messages and buttons</span>
+            <span class="row-sub">Undo after a skip, and questions before one</span>
+          </span>
+          <input class="switch" type="checkbox" id="toggle-overlay-ui" data-pref="showOverlayUI" />
+        </label>
+        <label class="row">
+          <span class="row-text">
+            <span class="row-title">Marks on the progress bar</span>
+            <span class="row-sub">Shows where the parts to skip are</span>
+          </span>
+          <input class="switch" type="checkbox" id="toggle-timeline-markers" data-pref="showTimelineMarkers" />
+        </label>
+      </details>
+
+      <details class="card">
+        <summary><span>Saved videos</span><span class="value" id="value-maps"></span></summary>
+        <ul class="rows" id="saved-maps-list"></ul>
+        <div class="actions">
+          <button class="btn" id="btn-import-maps" type="button">Import…</button>
+          <button class="btn" id="btn-export-maps" type="button">Export all</button>
+          <input type="file" id="import-file" accept=".json" hidden />
+        </div>
+      </details>
+
+      <details class="card" id="dev-controls">
+        <summary><span>Developer</span></summary>
+        <label class="row">
+          <span class="row-text">
+            <span class="row-title">No AI scan limit</span>
+            <span class="row-sub">Ignores the monthly limit while testing</span>
+          </span>
+          <input class="switch" type="checkbox" id="toggle-dev-unlimited" />
+        </label>
+        <button class="btn" id="btn-reset-ai-counter" type="button">Reset scan counter</button>
+      </details>
+
+      <!-- Paid plans: hidden until PREMIUM_CONFIG.enabled -->
+      <div class="card plans" id="premium-section" hidden>
+        <h2>Unlimited AI scans</h2>
+        <button class="btn primary" type="button" data-plan="pro">Pro, $3.99 a month</button>
+        <button class="btn" type="button" data-plan="proYearly">Pro, $29.99 a year</button>
+        <button class="btn" type="button" data-plan="credits">100 scans, $2.99</button>
       </div>
 
-      <div class="options-group">
-        <div class="group-title">Manual Action</div>
-        <button class="btn-submit-custom btn-ai-action" id="btn-manual-ai-scan" type="button">
-          ✨ Analyze Active Video with AI
-        </button>
-        <p class="custom-intro" style="margin-top:4px;">Generates skip timestamps for the currently playing video using configured AI model.</p>
-      </div>
+      <p class="hint" id="footer-version"></p>
     </section>
+  </main>
 
-    <!-- ─── PREMIUM & PRICING ─── -->
-    <section class="premium-section" id="premium-section" aria-label="Premium plans">
-      <div class="premium-banner" id="premium-banner">
-        <div class="premium-badge" id="premium-badge">
-          <span class="premium-badge-icon">⚡</span>
-          <span class="premium-badge-text" id="premium-badge-text">Free Plan</span>
-        </div>
-        <div class="premium-plans">
-          <div class="plan-card plan-card-pro" id="plan-card-pro">
-            <div class="plan-header">
-              <span class="plan-name">Pro</span>
-              <span class="plan-price">$3.99<small>/mo</small></span>
-            </div>
-            <ul class="plan-features">
-              <li>✦ Unlimited AI scans</li>
-              <li>✦ Visual frame analysis</li>
-              <li>✦ Priority support</li>
-              <li>✦ Early access features</li>
-            </ul>
-            <button class="btn-upgrade" id="btn-upgrade-pro" type="button">Upgrade to Pro</button>
-            <button class="btn-upgrade-yearly" id="btn-upgrade-yearly" type="button">$29.99/yr (save 37%)</button>
-          </div>
-          <div class="plan-card plan-card-credits" id="plan-card-credits">
-            <div class="plan-header">
-              <span class="plan-name">Credits</span>
-              <span class="plan-price">$2.99<small>/100</small></span>
-            </div>
-            <ul class="plan-features">
-              <li>🎯 Pay per AI scan</li>
-              <li>🎯 No expiry</li>
-              <li>🎯 No subscription</li>
-            </ul>
-            <button class="btn-upgrade btn-credits" id="btn-buy-credits" type="button">Buy Credits</button>
-          </div>
-        </div>
-        <div class="credits-balance" id="credits-balance" style="display: none;">
-          <span class="credits-icon">🪙</span>
-          <span class="credits-count" id="credits-count">0</span>
-          <span class="credits-label">credits remaining</span>
-        </div>
-      </div>
-    </section>
-
-    <!-- ─── FOOTER ─── -->
-    <footer class="footer">
-      <span class="footer-version" id="footer-version">v1.0.0</span>
-      <span class="footer-credit">SkipLazier</span>
-    </footer>
-
+  <div class="notice" id="notice" role="status" hidden>
+    <span id="notice-text"></span>
+    <button type="button" id="notice-action"></button>
   </div>
 
   <script src="popup.js"></script>

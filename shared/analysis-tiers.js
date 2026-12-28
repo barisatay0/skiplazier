@@ -4,79 +4,60 @@
  * Implements a 4-tier waterfall analysis strategy:
  *   Tier 1: Community databases (SponsorBlock, bundled maps)
  *   Tier 2: Subtitle/caption extraction → AI transcript analysis
- *   Tier 3: Canvas frame capture → Gemini Vision multimodal analysis
+ *   Tier 3: Canvas frame capture → vision model analysis (manual scans)
  *   Tier 4: Enhanced text-only AI analysis (metadata-enriched fallback)
  * ===========================================================================
  */
 
-import {
-  SPONSORBLOCK_API,
-  ANALYSIS_CONFIG,
-  CATEGORY_IDS,
-} from './constants.js';
+import { SPONSORBLOCK_API, ANALYSIS_CONFIG } from './constants.js';
+import { sanitizeSegments, formatTimestamp } from './segments.js';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Tier 1: Community Databases (SponsorBlock for YouTube)
 // ─────────────────────────────────────────────────────────────────────────────
 
+/** What SponsorBlock's own categories mean, shown next to a segment */
+const SPONSORBLOCK_LABELS = {
+  sponsor: 'Paid promotion',
+  selfpromo: 'Self-promotion',
+  interaction: 'Reminder to like or subscribe',
+  intro: 'Intro animation or pause',
+  outro: 'End cards or credits',
+  preview: 'Preview or recap',
+  filler: 'Off-topic part',
+  music_offtopic: 'Part without music',
+};
+
 /**
  * Fetch skip segments from SponsorBlock for a YouTube video.
+ * Only the first 4 characters of the video ID's SHA-256 hash are sent, so the
+ * service never learns which video is being watched.
  * @param {string} videoId - YouTube video ID
- * @returns {Promise<{success: boolean, segments: Array, source: string}>}
+ * @returns {Promise<Array<Object>>} Segments (empty when the video is unknown)
+ * @throws when the service cannot be reached, so callers do not cache the miss
  */
 export async function fetchSponsorBlockSegments(videoId) {
-  try {
-    const categories = JSON.stringify([
-      'sponsor', 'intro', 'outro', 'selfpromo', 'interaction', 'preview',
-      'music_offtopic', 'filler'
-    ]);
-    const url = `${SPONSORBLOCK_API}/skipSegments?videoID=${encodeURIComponent(videoId)}&categories=${encodeURIComponent(categories)}`;
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(videoId));
+  const prefix = Array.from(new Uint8Array(digest).slice(0, 2), (b) => b.toString(16).padStart(2, '0')).join('');
+  const categoryMap = ANALYSIS_CONFIG.sponsorBlockCategoryMap;
+  const categories = encodeURIComponent(JSON.stringify(Object.keys(categoryMap)));
 
-    const res = await fetch(url, {
-      method: 'GET',
-      headers: { 'Accept': 'application/json' },
-    });
+  const res = await fetch(`${SPONSORBLOCK_API}/skipSegments/${prefix}?categories=${categories}`, {
+    signal: AbortSignal.timeout(6000),
+  });
+  if (res.status === 404) return []; // No segments for any video with this prefix
+  if (!res.ok) throw new Error(`SponsorBlock HTTP ${res.status}`);
 
-    if (res.status === 404) {
-      // No segments found for this video — normal case
-      return { success: false, segments: [], source: 'sponsorblock' };
-    }
-
-    if (!res.ok) {
-      console.warn(`[SkipLazier] SponsorBlock API HTTP ${res.status}`);
-      return { success: false, segments: [], source: 'sponsorblock' };
-    }
-
-    const data = await res.json();
-    if (!Array.isArray(data) || data.length === 0) {
-      return { success: false, segments: [], source: 'sponsorblock' };
-    }
-
-    const mapped = data
-      .map((seg) => {
-        const mappedCategory = ANALYSIS_CONFIG.sponsorBlockCategoryMap[seg.category];
-        if (!mappedCategory || !CATEGORY_IDS.includes(mappedCategory)) return null;
-
-        return {
-          startTime: Math.round(seg.segment[0]),
-          endTime: Math.round(seg.segment[1]),
-          category: mappedCategory,
-          label: `${seg.category} (SponsorBlock)`,
-          source: 'sponsorblock',
-        };
-      })
-      .filter(Boolean)
-      .filter((s) => s.endTime > s.startTime && s.startTime >= 0);
-
-    return {
-      success: mapped.length > 0,
-      segments: mapped,
-      source: 'sponsorblock',
-    };
-  } catch (err) {
-    console.warn('[SkipLazier] SponsorBlock fetch error:', err.message);
-    return { success: false, segments: [], source: 'sponsorblock' };
-  }
+  const data = await res.json();
+  const video = Array.isArray(data) ? data.find((v) => v.videoID === videoId) : null;
+  return sanitizeSegments(
+    (video?.segments || []).map((seg) => ({
+      startTime: seg.segment?.[0],
+      endTime: seg.segment?.[1],
+      category: categoryMap[seg.category],
+      label: SPONSORBLOCK_LABELS[seg.category] || seg.category,
+    }))
+  );
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -139,6 +120,11 @@ VISUAL ANALYSIS INSTRUCTIONS:
 - Correlate visual changes with content boundaries.
 - Use frame timestamps to determine segment boundaries.
 ` : ''}
+${!hasSubtitles && !hasFrames ? `
+NO CONTENT AVAILABLE:
+- You only have the title and metadata. Report a segment only if you actually know this exact video and its timing.
+- Never guess timestamps from the title or from what is typical for the genre. An empty list is the correct answer when unsure.
+` : ''}
 CRITICAL PRECISION RULES:
 1. Base your analysis on the actual content provided (${inputDescription.join(', ')}).
 2. DO NOT SKIP CORE NARRATIVE UNLESS REQUESTED: Ensure category labels clearly describe the segment.
@@ -190,15 +176,11 @@ Video ID: ${videoId}
 Video Title: "${videoTitle || videoId}"\n`;
 
   if (channelName) prompt += `Channel/Creator: ${channelName}\n`;
-  if (videoDuration) prompt += `Video Duration: ${Math.round(videoDuration)} seconds (${formatDuration(videoDuration)})\n`;
+  if (videoDuration) prompt += `Video Duration: ${Math.round(videoDuration)} seconds (${formatTimestamp(videoDuration)})\n`;
   if (chapters) prompt += `\nChapter Markers:\n${chapters}\n`;
 
   if (subtitleTranscript) {
-    // Truncate to ~8000 chars to stay within token limits
-    const truncated = subtitleTranscript.length > 8000
-      ? subtitleTranscript.slice(0, 8000) + '\n... [transcript truncated]'
-      : subtitleTranscript;
-    prompt += `\nSubtitle Transcript:\n${truncated}\n`;
+    prompt += `\nSubtitle Transcript ([m:ss] text):\n${subtitleTranscript}\n`;
   }
 
   prompt += `\nAnalyze this video and provide exact skip segments for ALL skippable categories: [filler, intro, outro, recap, sponsor, gore, horror, nsfw].
@@ -208,52 +190,14 @@ If there is no content to skip, return {"segments": []}.`;
 }
 
 /**
- * Build Gemini API request body for multimodal analysis (text + frames).
- * @param {string} systemPrompt
- * @param {string} userPrompt
- * @param {Array<{time: number, data: string}>} [frames] - Base64 JPEG frames
- * @returns {Object} Request body for Gemini generateContent API
- */
-export function buildGeminiMultimodalBody(systemPrompt, userPrompt, frames = []) {
-  const parts = [
-    { text: `${systemPrompt}\n\n${userPrompt}` },
-  ];
-
-  // Add frame images as inline data
-  if (frames && frames.length > 0) {
-    parts.push({ text: `\n\nThe following ${frames.length} video frames are captured at regular intervals:` });
-    for (const frame of frames) {
-      parts.push({
-        text: `[Frame at ${formatDuration(frame.time)}]`,
-      });
-      parts.push({
-        inline_data: {
-          mime_type: 'image/jpeg',
-          data: frame.data,  // base64 without data URI prefix
-        },
-      });
-    }
-  }
-
-  return {
-    contents: [{ parts }],
-    generationConfig: {
-      responseMimeType: 'application/json',
-      maxOutputTokens: 4096,
-    },
-  };
-}
-
-/**
  * Determine which analysis tier to use based on available data.
  * @param {Object} options
- * @param {string} options.platform
  * @param {boolean} options.hasSubtitles
  * @param {boolean} options.hasFrames
  * @param {boolean} options.framesBlocked - True if DRM/CORS blocked frame capture
  * @returns {{ tier: number, method: string, description: string }}
  */
-export function determineTier({ platform, hasSubtitles, hasFrames, framesBlocked }) {
+export function determineTier({ hasSubtitles, hasFrames, framesBlocked }) {
   if (hasFrames && hasSubtitles) {
     return { tier: 3, method: 'visual+subtitle', description: 'Frame capture + subtitle AI analysis' };
   }
@@ -270,22 +214,4 @@ export function determineTier({ platform, hasSubtitles, hasFrames, framesBlocked
       ? 'Enhanced text-only AI analysis (DRM-protected content)'
       : 'Enhanced text-only AI analysis (no subtitles/frames available)',
   };
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Helpers
-// ─────────────────────────────────────────────────────────────────────────────
-
-/**
- * Format seconds into human-readable duration string.
- * @param {number} seconds
- * @returns {string}
- */
-function formatDuration(seconds) {
-  if (!seconds || isNaN(seconds)) return '0:00';
-  const h = Math.floor(seconds / 3600);
-  const m = Math.floor((seconds % 3600) / 60);
-  const s = Math.floor(seconds % 60);
-  if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-  return `${m}:${String(s).padStart(2, '0')}`;
 }

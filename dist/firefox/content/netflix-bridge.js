@@ -1,0 +1,1 @@
+(()=>{window.addEventListener("skiplazier:seek",s=>{try{let{videoPlayer:e}=window.netflix.appContext.state.playerApp.getAPI(),t=e.getAllPlayerSessionIds(),a=t.find(i=>String(i).startsWith("watch"))??t[0];e.getVideoPlayerBySessionId(a).seek(Math.round(s.detail*1e3)),s.preventDefault()}catch(e){console.warn("[SkipLazier] Netflix player API unavailable:",e.message)}});})();

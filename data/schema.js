@@ -8,6 +8,7 @@
  * @property {number} endTime - End timestamp in seconds
  * @property {'filler'|'intro'|'outro'|'recap'|'sponsor'|'gore'|'horror'|'nsfw'} category - Category identifier
  * @property {string} [label] - Optional display label or scene description
+ * @property {'low'} [confidence] - Set on AI guesses; the player asks before skipping
  */
 
 /**
@@ -33,6 +34,7 @@
  * @property {boolean} nsfw - Skip nsfw category
  * @property {'auto'|'prompt'} skipMode - Skip behavior mode
  * @property {boolean} muteJumpscares - Mute audio during horror/gore segments
+ * @property {boolean} useSponsorBlock - Look up community segments for YouTube
  * @property {string} theme - UI color theme identifier
  */
 

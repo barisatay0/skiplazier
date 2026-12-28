@@ -62,11 +62,11 @@ async function buildTarget(target, isDev) {
     minify: !isDev,
   };
 
-  // 1. Bundle content script as IIFE
+  // 1. Bundle content scripts as IIFE
   await esbuild.build({
     ...commonOptions,
-    entryPoints: [path.join(projectRoot, 'content', 'content.js')],
-    outfile: path.join(outDir, 'content', 'content.js'),
+    entryPoints: ['content.js', 'netflix-bridge.js'].map((f) => path.join(projectRoot, 'content', f)),
+    outdir: path.join(outDir, 'content'),
     format: 'iife',
   });
 
@@ -89,7 +89,6 @@ async function buildTarget(target, isDev) {
   // 4. Copy static files & UI assets
   copyRecursiveSync(path.join(projectRoot, 'popup', 'popup.html'), path.join(outDir, 'popup', 'popup.html'));
   copyRecursiveSync(path.join(projectRoot, 'popup', 'popup.css'), path.join(outDir, 'popup', 'popup.css'));
-  copyRecursiveSync(path.join(projectRoot, 'data'), path.join(outDir, 'data'));
 
   // 4.5. Patch popup.html to remove type="module" since popup.js is now bundled as IIFE
   const popupHtmlPath = path.join(outDir, 'popup', 'popup.html');
@@ -109,23 +108,15 @@ async function buildTarget(target, isDev) {
   const rawManifest = fs.readFileSync(path.join(projectRoot, 'manifest.json'), 'utf-8');
   const manifest = JSON.parse(rawManifest);
 
+  // The source manifest uses Firefox's background format; Chrome needs a service worker
   if (target === 'chrome') {
     manifest.background = {
       service_worker: 'background/service-worker.js',
       type: 'module',
     };
     delete manifest.browser_specific_settings;
-  } else if (target === 'firefox') {
-    manifest.background = {
-      scripts: ['background/service-worker.js'],
-      type: 'module',
-    };
-    manifest.browser_specific_settings = {
-      gecko: {
-        id: 'skiplazier@extension',
-        strict_min_version: '109.0',
-      },
-    };
+  } else {
+    delete manifest.minimum_chrome_version;
   }
 
   fs.writeFileSync(
@@ -153,19 +144,20 @@ async function main() {
       (d) => path.join(projectRoot, d)
     );
 
-    const { watch } = await import('fs');
+    let rebuildTimer = null;
+    let rebuild = Promise.resolve();
     for (const dir of watchDirs) {
       if (!fs.existsSync(dir)) continue;
-      fs.watch(dir, { recursive: true }, async (eventType, filename) => {
+      fs.watch(dir, { recursive: true }, (eventType, filename) => {
         if (!filename || filename.endsWith('~') || filename.startsWith('.')) return;
-        console.log(`\n🔄 Change detected: ${filename}`);
-        try {
-          for (const target of targets) {
-            await buildTarget(target, isDev);
-          }
-        } catch (err) {
-          console.error('❌ Rebuild failed:', err.message);
-        }
+        // One save can fire several events; rebuild once, and never two builds at a time
+        clearTimeout(rebuildTimer);
+        rebuildTimer = setTimeout(() => {
+          console.log(`\n🔄 Change detected: ${filename}`);
+          rebuild = rebuild.then(async () => {
+            for (const target of targets) await buildTarget(target, isDev);
+          }).catch((err) => console.error('❌ Rebuild failed:', err.message));
+        }, 150);
       });
     }
 

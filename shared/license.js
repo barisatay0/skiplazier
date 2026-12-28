@@ -3,6 +3,9 @@
  * ===========================================================================
  * Handles premium license validation, caching, and credits balance.
  * Designed to work with LemonSqueezy or similar payment providers.
+ *
+ * NOT ACTIVE YET: the store and the backend below do not exist. Only getCheckoutUrl()
+ * is used, behind PREMIUM_CONFIG.enabled in constants.js.
  * ===========================================================================
  */
 
@@ -182,7 +185,7 @@ export async function consumeCredit() {
 
 /**
  * Get the checkout URL for upgrading.
- * @param {'pro'|'credits'} plan
+ * @param {'pro'|'proYearly'|'credits'} plan
  * @returns {string}
  */
 export function getCheckoutUrl(plan = 'pro') {

@@ -7,72 +7,64 @@
 export const CATEGORIES = {
   filler: {
     id: 'filler',
-    label: 'Filler & Fluff',
-    description: 'Boring dialogues, slow pacing, scenes that don\'t advance the plot',
-    icon: '💤',
+    label: 'Filler',
+    description: 'Slow scenes that don\'t move the plot',
     svg: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 19 22 12 13 5 13 19"/><polygon points="2 19 11 12 2 5 2 19"/></svg>`,
     color: '#8B8FE8',
     defaultEnabled: true,
   },
   intro: {
     id: 'intro',
-    label: 'Intro & Opening Credits',
-    description: 'Opening credits, theme songs, title sequences',
-    icon: '🎬',
+    label: 'Intro',
+    description: 'Opening credits and theme songs',
     svg: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="20" rx="2.18" ry="2.18"/><line x1="7" y1="2" x2="7" y2="22"/><line x1="17" y1="2" x2="17" y2="22"/><line x1="2" y1="12" x2="22" y2="12"/><line x1="2" y1="7" x2="7" y2="7"/><line x1="2" y1="17" x2="7" y2="17"/><line x1="17" y1="7" x2="22" y2="7"/><line x1="17" y1="17" x2="22" y2="17"/></svg>`,
     color: '#4FC3F7',
     defaultEnabled: false,
   },
   outro: {
     id: 'outro',
-    label: 'Outro & End Credits',
-    description: 'End credits, post-credit scenes, closing sequences',
-    icon: '🔚',
+    label: 'Outro',
+    description: 'End credits and closing scenes',
     svg: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="20" rx="2"/><line x1="9" y1="2" x2="9" y2="22"/><line x1="15" y1="2" x2="15" y2="22"/></svg>`,
     color: '#78909C',
     defaultEnabled: false,
   },
   recap: {
     id: 'recap',
-    label: 'Recap & Previously On',
-    description: '"Previously on..." recaps and episode summaries',
-    icon: '⏪',
+    label: 'Recap',
+    description: '"Previously on…" summaries',
     svg: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 19 2 12 11 5 11 19"/><polygon points="22 19 13 12 22 5 22 19"/></svg>`,
-    color: '#FFB74D',
+    color: '#F7CE46',
     defaultEnabled: false,
   },
   sponsor: {
     id: 'sponsor',
-    label: 'Sponsor & Ad Reads',
-    description: 'Sponsored segments, ad reads, product placements',
-    icon: '📢',
+    label: 'Sponsor',
+    description: 'Ad reads and product placement',
     svg: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>`,
     color: '#81C784',
     defaultEnabled: false,
   },
   gore: {
     id: 'gore',
-    label: 'Gore & Graphic Violence',
-    description: 'Bloody scenes, body horror, graphic injuries',
-    icon: '🩸',
+    label: 'Gore',
+    description: 'Blood and graphic injuries',
     svg: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg>`,
     color: '#E85D5D',
     defaultEnabled: false,
   },
   horror: {
     id: 'horror',
-    label: 'Horror & Jumpscares',
-    description: 'Sudden scary audio/visual triggers, screaming, tension peaks',
-    icon: '👻',
+    label: 'Horror',
+    description: 'Jumpscares, screaming, tension',
     svg: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 10h.01M15 10h.01M12 2a8 8 0 0 0-8 8v11l3-3 3 3 2-2 2 2 3-3 3 3V10a8 8 0 0 0-8-8z"/></svg>`,
-    color: '#E8A84C',
+    color: '#F0883E',
     defaultEnabled: false,
   },
   nsfw: {
     id: 'nsfw',
-    label: 'NSFW / Explicit Content',
-    description: 'Highly intimate or explicit scenes',
-    icon: '🔞',
+    label: 'Explicit scenes',
+    description: 'Nudity and intimate scenes',
     svg: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>`,
     color: '#D94FB3',
     defaultEnabled: false,
@@ -84,25 +76,21 @@ export const CATEGORY_IDS = Object.keys(CATEGORIES);
 
 /** Message types for chrome.runtime messaging */
 export const MSG = {
+  // content script / popup → background
   GET_SKIP_MAP: 'GET_SKIP_MAP',
-  CHECK_USAGE: 'CHECK_USAGE',
-  INCREMENT_USAGE: 'INCREMENT_USAGE',
-  LIMIT_REACHED: 'LIMIT_REACHED',
-  CONTENT_READY: 'CONTENT_READY',
-  PREFS_UPDATED: 'PREFS_UPDATED',
-  OPEN_PREMIUM: 'OPEN_PREMIUM',
-  SAVE_CUSTOM_SEGMENT: 'SAVE_CUSTOM_SEGMENT',
-  DELETE_CUSTOM_SEGMENT: 'DELETE_CUSTOM_SEGMENT',
-  GET_TIME_SAVED: 'GET_TIME_SAVED',
+  AUTO_ANALYZE: 'AUTO_ANALYZE',
   ANALYZE_WITH_AI: 'ANALYZE_WITH_AI',
+  RECORD_SKIP: 'RECORD_SKIP',
+  UNDO_SKIP: 'UNDO_SKIP',
+  CLEAR_BADGE: 'CLEAR_BADGE',
+  GET_TAB_URL: 'GET_TAB_URL',
+  SAVE_CUSTOM_SEGMENT: 'SAVE_CUSTOM_SEGMENT',
   TEST_AI_KEY: 'TEST_AI_KEY',
-  DELETE_AI_MAP: 'DELETE_AI_MAP',
-  DELETE_AI_SEGMENT: 'DELETE_AI_SEGMENT',
-  IMPORT_MAPS: 'IMPORT_MAPS',
-  EXPORT_MAPS: 'EXPORT_MAPS',
+  // background / popup → content script
+  GET_STREAM_INFO: 'GET_STREAM_INFO',
   EXTRACT_SUBTITLES: 'EXTRACT_SUBTITLES',
   CAPTURE_FRAMES: 'CAPTURE_FRAMES',
-  ANALYSIS_TIER_UPDATE: 'ANALYSIS_TIER_UPDATE',
+  JUMP_TO: 'JUMP_TO',
 };
 
 /** Default preferences (category defaults mirror CATEGORIES[x].defaultEnabled) */
@@ -120,15 +108,17 @@ export const DEFAULT_PREFS = {
   muteJumpscares: false,
   showTimelineMarkers: true,
   showOverlayUI: true,
+  useSponsorBlock: true,
   theme: 'dark',
 };
 
 /** Default AI settings */
 export const DEFAULT_AI_SETTINGS = {
   enabled: false,
-  apiKey: '',
+  apiKey: '', // key of the selected provider
+  apiKeys: {}, // one key per provider, so switching never sends a key to the wrong service
   provider: 'gemini', // 'gemini' | 'groq' | 'anthropic' | 'openai' | 'local'
-  model: 'gemini-2.5-flash',
+  model: 'gemini-3.8-flash',
   customEndpoint: 'http://localhost:11434/v1',
   customModel: 'llama3.2',
   autoAnalyze: true,
@@ -146,6 +136,8 @@ export const STORAGE_KEYS = {
   AI_MAPS: 'skiplazier_ai_maps',
   COLLECTION_META: 'skiplazier_collection_meta',
   IMPORTED_MAPS: 'skiplazier_imported_maps',
+  SPONSORBLOCK_CACHE: 'skiplazier_sponsorblock_cache',
+  HIDDEN_SEGMENTS: 'skiplazier_hidden_segments',
   DATA_MIGRATED: 'skiplazier_data_migrated',
 };
 
@@ -161,23 +153,24 @@ export const LEGACY_STORAGE_KEYS = {
   AI_MAPS: 'streamshield_ai_maps',
 };
 
-/** Skip modes */
-export const SKIP_MODES = {
-  AUTO: 'auto',
-  PROMPT: 'prompt',
-};
-
 /** Freemium limits */
 export const LIMITS = {
   FREE_AI_SCANS_PER_MONTH: 15,
 };
+
+/**
+ * Paid plans. The store and the license backend do not exist yet, so purchase
+ * buttons stay hidden. Set `enabled` to true once the checkout URLs in
+ * shared/license.js are live; that also hides the developer controls.
+ */
+export const PREMIUM_CONFIG = { enabled: false };
 
 /** SponsorBlock API base URL (YouTube only) */
 export const SPONSORBLOCK_API = 'https://sponsor.ajay.app/api';
 
 /** Analysis tier configuration */
 export const ANALYSIS_CONFIG = {
-  /** Seconds between frame captures */
+  /** Minimum seconds between frame captures (frames are spread over the whole video) */
   frameInterval: 5,
   /** Maximum number of frames to capture per analysis */
   maxFrames: 24,
@@ -207,7 +200,6 @@ export const SUBTITLE_SELECTORS = {
   amazon: ['.atvwebplayersdk-captions-text', '.atvwebplayersdk-captions-overlay span'],
   disney: ['[data-testid="subtitle-text"]', '.subtitle-renderer span'],
   crunchyroll: ['.vilosTextSubtitle span'],
-  generic: ['.captions-text span', '.subtitles span', '.subtitle span', '[class*="caption"] span', '[class*="subtitle"] span'],
 };
 
 /**
@@ -221,22 +213,28 @@ export const PLATFORM_ADAPTERS = [
   {
     id: 'youtube',
     label: 'YouTube',
-    hostPatterns: ['youtube.com', 'youtu.be', 'm.youtube.com'],
+    hostPatterns: ['youtube.com', 'youtube-nocookie.com', 'youtu.be'],
     extractVideoId: (url) => {
       const u = new URL(url);
       if (u.hostname === 'youtu.be') return u.pathname.slice(1) || null;
-      return u.searchParams.get('v') || null;
+      const match = u.pathname.match(/^\/(?:shorts|embed|live)\/([\w-]{11})/);
+      return match ? match[1] : u.searchParams.get('v') || null;
     },
-    videoSelectors: ['#movie_player video', 'video.html5-main-video'],
-    containerSelectors: ['#movie_player', '.html5-video-player'],
+    videoSelectors: ['#shorts-player video', '#movie_player video', 'video.html5-main-video'],
+    containerSelectors: ['#shorts-player', '#movie_player', '.html5-video-player'],
     scrubberSelectors: ['.ytp-progress-bar', '.ytp-progress-bar-container'],
     spaEvents: ['yt-navigate-finish'],
+    adSelector: '.ad-showing',
+    channelSelector: 'ytd-watch-metadata #channel-name a, #owner #channel-name a',
     titleSelector: 'h1.ytd-watch-metadata',
     titleSuffix: /\s*-\s*YouTube$/i,
   },
   {
     id: 'netflix',
     label: 'Netflix',
+    /** Setting video.currentTime crashes the Netflix player; seek through content/netflix-bridge.js */
+    seekViaBridge: true,
+    drm: true,
     hostPatterns: ['netflix.com'],
     extractVideoId: (url) => {
       const match = new URL(url).pathname.match(/\/watch\/(\d+)/);
@@ -245,15 +243,12 @@ export const PLATFORM_ADAPTERS = [
     videoSelectors: ['.watch-video--player-view video', '.NFPlayer video', '[data-uia="player"] video'],
     containerSelectors: ['.watch-video--player-view', '.NFPlayer', '[data-uia="player"]'],
     scrubberSelectors: ['.scrubber-bar-container', '[data-uia="timeline"]', '.nf-player-progress-bar'],
-    spaEvents: [],
-    usePollNavigation: true,
-    titleSelector: null,
-    titleSuffix: null,
   },
   {
     id: 'amazon',
     label: 'Amazon Prime Video',
-    hostPatterns: ['primevideo.com', 'amazon.com'],
+    drm: true,
+    hostPatterns: ['primevideo.com', /(^|\.)amazon\.(com|co\.uk|de|co\.jp|fr|it|es|ca|in|com\.tr|com\.br|com\.mx|com\.au|nl|se|pl)$/],
     extractVideoId: (url) => {
       const u = new URL(url);
       const match = u.pathname.match(/\/detail\/([^/]+)/);
@@ -265,30 +260,24 @@ export const PLATFORM_ADAPTERS = [
     videoSelectors: ['.webPlayerElement video', '[class*="webPlayer"] video', '.atvwebplayersdk-overlays-container video'],
     containerSelectors: ['.webPlayerElement', '[class*="webPlayer"]', '.atvwebplayersdk-overlays-container'],
     scrubberSelectors: ['.atvwebplayersdk-timeindicator-bar', '[class*="progressbar"]'],
-    spaEvents: [],
-    usePollNavigation: true,
-    titleSelector: null,
-    titleSuffix: null,
   },
   {
     id: 'disney',
     label: 'Disney+',
+    drm: true,
     hostPatterns: ['disneyplus.com'],
     extractVideoId: (url) => {
-      const match = new URL(url).pathname.match(/\/video\/([^/]+)/);
+      const match = new URL(url).pathname.match(/\/(?:video|play)\/([^/]+)/);
       return match ? match[1] : null;
     },
     videoSelectors: ['[data-testid="media-player"] video', '.btm-media-player video'],
     containerSelectors: ['[data-testid="media-player"]', '.btm-media-player'],
     scrubberSelectors: ['[data-testid="progress-bar"]', '[class*="progress-bar"]'],
-    spaEvents: [],
-    usePollNavigation: true,
-    titleSelector: null,
-    titleSuffix: null,
   },
   {
     id: 'crunchyroll',
     label: 'Crunchyroll',
+    drm: true,
     hostPatterns: ['crunchyroll.com'],
     extractVideoId: (url) => {
       const match = new URL(url).pathname.match(/\/watch\/([^/]+)/);
@@ -297,10 +286,6 @@ export const PLATFORM_ADAPTERS = [
     videoSelectors: ['#vilosRoot video', '#player0 video'],
     containerSelectors: ['#vilosRoot', '#player0'],
     scrubberSelectors: [],
-    spaEvents: [],
-    usePollNavigation: true,
-    titleSelector: null,
-    titleSuffix: null,
   },
   {
     id: 'twitch',
@@ -313,10 +298,6 @@ export const PLATFORM_ADAPTERS = [
     videoSelectors: ['.video-player__container video', '[data-a-target="video-player"] video'],
     containerSelectors: ['.video-player__container', '[data-a-target="video-player"]'],
     scrubberSelectors: ['.seekbar-bar', '[data-a-target="player-seekbar"]'],
-    spaEvents: [],
-    usePollNavigation: true,
-    titleSelector: null,
-    titleSuffix: null,
   },
 ];
 
@@ -347,7 +328,7 @@ export const GENERIC_ADAPTER = {
       ];
       for (const pattern of patterns) {
         const match = u.href.match(pattern);
-        if (match && match[1] && match[1].length > 2) return match[1];
+        if (match && match[1].length > 2) return `${u.hostname}_${match[1]}`;
       }
       // Fallback: sanitized domain + pathname
       const cleanPath = u.pathname.replace(/\//g, '_').replace(/^_|_$/g, '');
@@ -385,10 +366,14 @@ export const GENERIC_ADAPTER = {
     '[class*="seekbar"]',
     '[class*="scrubber"]',
     '[class*="timeline"]',
-    'input[type="range"]',
   ],
-  spaEvents: [],
-  usePollNavigation: true,
-  titleSelector: null,
-  titleSuffix: null,
 };
+
+/** Find the adapter for a hostname (exact domain or subdomain); falls back to the generic one. */
+export function resolveAdapter(hostname) {
+  const matches = (pattern) =>
+    pattern instanceof RegExp
+      ? pattern.test(hostname)
+      : hostname === pattern || hostname.endsWith(`.${pattern}`);
+  return PLATFORM_ADAPTERS.find((a) => a.hostPatterns.some(matches)) || GENERIC_ADAPTER;
+}
