@@ -24,9 +24,23 @@ export const TURKISH = {
   'Start': 'Başla',
   'You can change all of this under Filters.': 'Hepsini Filtreler bölümünden değiştirebilirsin.',
 
+  'To keep SkipLazier at hand, pin it from the puzzle icon in the browser toolbar.': 'SkipLazier elinin altında olsun istersen tarayıcı çubuğundaki yapboz simgesinden sabitle.',
+
+  // Help and about
+  'Help and about': 'Yardım ve hakkında',
+  'SkipLazier skips the parts of a video you do not want to see. It is free and open source, needs no account and does not track you.': 'SkipLazier videoda görmek istemediğin yerleri atlar. Ücretsiz ve açık kaynaklıdır, hesap istemez ve seni takip etmez.',
+  'Keys on the video': 'Videodaki tuşlar', 'Undo a skip': 'Atlamayı geri al', 'Accept an offer to skip': 'Atlama sorusunu onayla',
+  'Mark where a part starts and ends': 'Bir yerin başını ve sonunu işaretle',
+  'Nothing is skipped?': 'Hiçbir şey atlanmıyor mu?',
+  'Reload pages that were open before SkipLazier was installed.': 'SkipLazier kurulmadan önce açık olan sayfaları yenile.',
+  'Look under Filters whether the category is on.': 'Filtreler bölümünde kategorinin açık olduğuna bak.',
+  'For many videos no times are known yet. Mark the part yourself, or scan with AI.': 'Birçok videonun süreleri henüz bilinmiyor. Yeri kendin işaretle ya da yapay zekâyla tara.',
+  'Source code': 'Kaynak kodu', 'Report a problem': 'Sorun bildir', 'License: GPL-3.0': 'Lisans: GPL-3.0',
+
   // Video
   'No video on this page': 'Bu sayfada video yok',
   'Open a video on YouTube, Netflix, Prime Video or another site, and the parts to skip show up here.': 'YouTube, Netflix, Prime Video ya da başka bir sitede video aç; atlanacak yerler burada görünür.',
+  'Try it on a video': 'Bir videoda dene',
   'Reload page': 'Sayfayı yenile',
   'Video already open? Pages from before SkipLazier was installed need one reload.': 'Video zaten açık mı? SkipLazier kurulmadan önce açılan sayfaları bir kez yenilemek gerekir.',
   'Start the video first.': 'Önce videoyu başlat.',

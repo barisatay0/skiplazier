@@ -341,6 +341,8 @@ describe('extension', { concurrency: 3 }, () => {
     await popup.getByText('Connected to Local AI').waitFor();
     await popup.click('#btn-save-ai-settings');
     await popup.getByText('Local AI, on request').waitFor();
+    await open('Help and about');
+    assert.match(await popup.getByRole('link', { name: 'Report a problem' }).getAttribute('href'), /github\.com\/barisatay0\/skiplazier\/issues\/new/);
     assert.equal(await popup.locator('#premium-section').isVisible(), false);
     assert.deepEqual(errors, []);
   });
@@ -396,7 +398,8 @@ describe('extension', { concurrency: 3 }, () => {
     await popup.getByText('Hide gore, horror').click();
     await popup.getByText('Skip intros and recaps').click();
     await popup.getByRole('button', { name: 'Start' }).click();
-    await popup.getByText('No video on this page').waitFor();
+    await popup.getByRole('button', { name: 'Try it on a video' }).waitFor();
+    assert.ok(context.pages().some((p) => p !== popup && p.url().endsWith('/popup/popup.html')), 'the welcome page opens after the installation');
     const prefs = await read('skiplazier_preferences');
     assert.deepEqual([prefs.sponsor, prefs.intro, prefs.outro, prefs.gore, prefs.onboarded], ['skip', 'off', 'off', 'hide', true]);
 

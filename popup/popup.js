@@ -760,6 +760,7 @@ function bindEvents() {
     else if (target.dataset.action) savePrefs({ [target.dataset.action]: target.value });
   });
 
+  on('btn-try', 'click', () => browserAPI.tabs.create({ url: SAMPLE_VIDEO_URL }));
   on('btn-reload', 'click', () => browserAPI.tabs.reload(tabId));
   on('btn-show-form', 'click', () => {
     showForm($('custom-skip-form').hidden);
@@ -823,6 +824,10 @@ async function finishWelcome() {
   showWelcome(false);
 }
 
+const REPOSITORY_URL = 'https://github.com/barisatay0/skiplazier';
+/** SponsorBlock knows an intro in its first seconds, so a skip shows at once. */
+const SAMPLE_VIDEO_URL = 'https://www.youtube.com/watch?v=zjkBMFhNj_g';
+
 let isStarted = false;
 
 async function init() {
@@ -833,7 +838,10 @@ async function init() {
   buildFilters();
   buildThemes();
   bindEvents();
-  $('footer-version').textContent = `SkipLazier ${browserAPI.runtime.getManifest().version}`;
+  const { version } = browserAPI.runtime.getManifest();
+  $('value-version').textContent = version;
+  $('link-source').href = REPOSITORY_URL;
+  $('link-report').href = `${REPOSITORY_URL}/issues/new?body=${encodeURIComponent(`\n\nSkipLazier ${version}, ${navigator.userAgent}`)}`;
 
   applyPreferences(stored);
   isStarted = true;

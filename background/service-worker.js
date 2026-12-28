@@ -351,7 +351,11 @@ chrome.runtime.onInstalled.addListener(async (details) => {
     await removeLegacySponsorBlockMaps();
     if (details.reason === 'install') {
       const stored = await chrome.storage.local.get(STORAGE_KEYS.PREFERENCES);
-      if (!stored[STORAGE_KEYS.PREFERENCES]) await setPreferences(DEFAULT_PREFS);
+      if (!stored[STORAGE_KEYS.PREFERENCES]) {
+        await setPreferences(DEFAULT_PREFS);
+        // Nobody finds a new toolbar button by chance, so ask for the choices right away
+        await chrome.tabs.create({ url: chrome.runtime.getURL('popup/popup.html') });
+      }
     }
   } catch (error) {
     console.error('[SkipLazier] onInstalled error:', error);

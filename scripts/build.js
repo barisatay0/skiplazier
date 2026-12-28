@@ -102,6 +102,8 @@ async function buildTarget(target, isDev) {
   // The license has to travel with every copy
   copyRecursiveSync(path.join(projectRoot, 'LICENSE'), path.join(outDir, 'LICENSE'));
 
+  copyRecursiveSync(path.join(projectRoot, '_locales'), path.join(outDir, '_locales'));
+
   const iconsDir = path.join(projectRoot, 'icons');
   if (fs.existsSync(iconsDir)) {
     copyRecursiveSync(iconsDir, path.join(outDir, 'icons'));

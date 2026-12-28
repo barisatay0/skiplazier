@@ -1,6 +1,19 @@
-# SkipLazier — AI Smart Skip & Filter
+# SkipLazier
 
 A Chrome and Firefox extension that deals with the parts of a video you do not want to see: intros, recaps, sponsors, filler, gore, horror and explicit scenes. It works on YouTube, Netflix, Prime Video, Disney+, Crunchyroll, HBO Max, Paramount+, Twitch VODs and most sites with an HTML5 player. No account and no server of its own; AI is optional.
+
+**[Türkçe kurulum](#türkçe)** · [Install](#install) · [Features](#features) · [Development](#development-setup)
+
+## Install
+
+No store listing yet, but nothing has to be built:
+
+1. On this page choose **Code → Download ZIP** and unpack it to a folder you keep.
+2. **Firefox (128+):** open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on** and choose `dist/firefox/manifest.json`. Firefox removes it when it closes.
+   **Chrome, Edge, Brave (111+):** open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and choose the folder `dist/chrome`.
+3. Answer the welcome page, and reload video pages that were already open.
+
+Sponsors, intros and recaps are skipped from then on. Everything else is in the popup, and *Settings → Help and about* lists the keys.
 
 ## Features
 
@@ -53,6 +66,7 @@ Automatic scans stop at a monthly number you set (30 by default), so they cannot
 │   ├── analysis-tiers.js         # SponsorBlock lookup and AI prompts
 │   ├── storage-utils.js          # chrome.storage.local wrappers
 │   └── license.js                # Paid plans (not active, see below)
+├── _locales/                     # Description shown by the browser and the stores
 ├── data/skip-maps.json           # Bundled skip maps (empty; add verified maps here)
 ├── tests/                        # Unit and browser tests
 ├── scripts/build.js              # esbuild bundler
@@ -96,22 +110,9 @@ npm run test:e2e    # Loads the built extension into a real Chromium
 
 The browser tests use an installed Chromium (`/usr/bin/chromium`, or set `CHROMIUM_PATH`). Without one, run `npx playwright-core install chromium` first. Google Chrome itself no longer accepts extensions from the command line.
 
-### Load in Chrome (111+)
+### Load your build
 
-1. Run `npm run build:chrome`
-2. Open `chrome://extensions`
-3. Enable **Developer mode**
-4. Click **Load unpacked** → select `dist/chrome/`
-
-> **Important:** Always load from `dist/chrome/`, not the project root. The root `manifest.json` uses Firefox-style background script format and will not work in Chrome.
-
-### Load in Firefox (128+)
-
-1. Run `npm run build:firefox`
-2. Open `about:debugging#/runtime/this-firefox`
-3. Click **Load Temporary Add-on** → select `dist/firefox/manifest.json`
-
-Tabs that were open before the installation need a reload.
+As under [Install](#install), after `npm run build:all`. Always load a folder inside `dist/`, not the project root: its `manifest.json` is patched per browser at build time.
 
 ### Local AI (Ollama)
 
@@ -141,6 +142,17 @@ Skip maps are JSON objects keyed by `platform:videoId`. On sites without their o
 ## Paid plans
 
 The Pro and Credits cards are hidden because the store and license backend do not exist yet. To launch them: create the products, put their checkout URLs in `shared/license.js`, connect `validateLicense()` to a real backend, and set `PREMIUM_CONFIG.enabled` in `shared/constants.js`. That also brings back the monthly limit on scans.
+
+## Türkçe
+
+SkipLazier, videolarda görmek istemediğin yerleri atlayan bir Chrome ve Firefox eklentisidir: sponsorlar, jenerikler, özetler, istersen kanlı, korkunç ya da cinsel sahneler. Hesap istemez, yapay zekâ isteğe bağlıdır, arayüzü Türkçedir.
+
+1. Bu sayfada **Code → Download ZIP** ile indir ve silmeyeceğin bir klasöre çıkar.
+2. **Firefox:** `about:debugging#/runtime/this-firefox` sayfasında **Geçici Eklenti Yükle**'ye bas, `dist/firefox/manifest.json` dosyasını seç. Firefox kapanınca eklenti kalkar.
+   **Chrome, Edge, Brave:** `chrome://extensions` sayfasında **Geliştirici modu**'nu aç, **Paketlenmemiş öğe yükle**'ye bas, `dist/chrome` klasörünü seç.
+3. Açılan sayfadaki soruları yanıtla ve zaten açık olan video sekmelerini yenile.
+
+Videodayken `U` atlamayı geri alır, `Shift+S` atlama sorusunu onaylar, `Shift+A` bir yerin başını ve sonunu işaretler.
 
 ## Credits
 

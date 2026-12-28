@@ -1,8 +1,9 @@
 {
   "manifest_version": 3,
+  "default_locale": "en",
   "name": "SkipLazier — Smart Video Skipper",
-  "version": "2.2.0",
-  "description": "Skip intros, recaps, filler, sponsors, gore, and NSFW scenes on any video site. Works on YouTube, Netflix, Amazon Prime, Disney+, and more.",
+  "version": "2.3.0",
+  "description": "__MSG_description__",
   "action": {
     "default_popup": "popup/popup.html",
     "default_title": "SkipLazier"

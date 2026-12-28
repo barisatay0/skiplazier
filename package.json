@@ -1,8 +1,9 @@
 {
   "name": "skiplazier",
-  "version": "2.2.0",
-  "description": "SkipLazier — Smart video skipper for any platform. Skip intros, recaps, filler, sponsors, and more.",
+  "version": "2.3.0",
+  "description": "Skips sponsors, intros, recaps and scenes you'd rather not see on YouTube, Netflix, Prime Video, Disney+ and more. Free, no account.",
   "license": "GPL-3.0-only",
+  "homepage": "https://github.com/barisatay0/skiplazier",
   "type": "module",
   "scripts": {
     "build": "node scripts/build.js",

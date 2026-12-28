@@ -47,6 +47,7 @@
         <span class="row-sub">Where such scenes are known. Not a guarantee for children.</span></span></label>
       <button class="btn primary" id="btn-start" type="button">Start</button>
       <p class="hint">You can change all of this under Filters.</p>
+      <p class="hint">To keep SkipLazier at hand, pin it from the puzzle icon in the browser toolbar.</p>
     </section>
 
     <!-- ─── VIDEO: what happens in the video of this tab ─── -->
@@ -54,7 +55,10 @@
       <div class="empty" id="no-video" hidden>
         <h2>No video on this page</h2>
         <p>Open a video on YouTube, Netflix, Prime Video or another site, and the parts to skip show up here.</p>
-        <button class="btn" id="btn-reload" type="button">Reload page</button>
+        <div class="actions">
+          <button class="btn primary" id="btn-try" type="button">Try it on a video</button>
+          <button class="btn" id="btn-reload" type="button">Reload page</button>
+        </div>
         <p class="hint">Video already open? Pages from before SkipLazier was installed need one reload.</p>
       </div>
 
@@ -284,6 +288,26 @@
         </div>
       </details>
 
+      <details class="card" id="settings-about">
+        <summary><span>Help and about</span><span class="value" id="value-version"></span></summary>
+        <p class="hint">SkipLazier skips the parts of a video you do not want to see. It is free and open source, needs no account and does not track you.</p>
+        <h3>Keys on the video</h3>
+        <ul class="rows keys">
+          <li class="row"><span class="row-text">Undo a skip</span><kbd>U</kbd></li>
+          <li class="row"><span class="row-text">Accept an offer to skip</span><kbd>Shift+S</kbd></li>
+          <li class="row"><span class="row-text">Mark where a part starts and ends</span><kbd>Shift+A</kbd></li>
+        </ul>
+        <h3>Nothing is skipped?</h3>
+        <ul class="help">
+          <li>Reload pages that were open before SkipLazier was installed.</li>
+          <li>Look under Filters whether the category is on.</li>
+          <li>For many videos no times are known yet. Mark the part yourself, or scan with AI.</li>
+        </ul>
+        <p class="links"><a id="link-source" target="_blank" rel="noopener">Source code</a>
+          <a id="link-report" target="_blank" rel="noopener">Report a problem</a></p>
+        <p class="hint">License: GPL-3.0</p>
+      </details>
+
       <!-- Paid plans: hidden until PREMIUM_CONFIG.enabled -->
       <div class="card plans" id="premium-section" hidden>
         <h2>Unlimited AI scans</h2>
@@ -292,7 +316,6 @@
         <button class="btn" type="button" data-plan="credits">100 scans, $2.99</button>
       </div>
 
-      <p class="hint" id="footer-version"></p>
     </section>
   </main>
 

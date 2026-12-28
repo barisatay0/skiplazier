@@ -10,7 +10,7 @@ const read = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), '
 /** Everything a user can read, collected from the sources. */
 export function visibleStrings() {
   const html = read('popup/popup.html').replace(/<!--.*?-->/gs, '').replace(/<head>.*?<\/head>/s, '').replace(/<(svg|script).*?<\/\1>/gs, '');
-  const paid = html.slice(html.indexOf('id="premium-section"'), html.indexOf('id="footer-version"'));
+  const paid = html.slice(html.indexOf('id="premium-section"'), html.indexOf('</section>', html.indexOf('id="premium-section"')));
   const page = html.replace(paid, '');
   const texts = [...page.matchAll(/>([^<>]+)</g), ...page.matchAll(/(?:aria-label|placeholder|title)="([^"]+)"/g)].map((m) => m[1]);
   const code = ['popup/popup.js', 'content/content.js'].map(read).join('\n');
@@ -21,7 +21,7 @@ export function visibleStrings() {
   calls.push(...Object.values(SPONSORBLOCK_LABELS));
   const labels = Object.values(CATEGORIES).flatMap(({ label, description }) => [label, description]);
   return [...new Set([...texts, ...calls, ...labels].filter(Boolean).map((s) => s.replace(/\s+/g, ' ').trim()))]
-    .filter((s) => /[a-z]{2}/i.test(s) && !/^(https?:|skiplazier$|SkipLazier$|Türkçe|English|llama)/.test(s));
+    .filter((s) => /[a-z]{2}/i.test(s) && !/^(Shift\+|https?:|skiplazier$|SkipLazier$|Türkçe|English|llama)/.test(s));
 }
 
 test('everything visible has a Turkish text', () => {
