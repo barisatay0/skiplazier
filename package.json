@@ -10,6 +10,7 @@
     "build:chrome": "node scripts/build.js --browser=chrome",
     "build:firefox": "node scripts/build.js --browser=firefox",
     "build:all": "node scripts/build.js --browser=all",
+    "package": "npm run build:all && node scripts/package.js",
     "dev": "node scripts/build.js --browser=chrome --dev",
     "dev:watch": "node scripts/build.js --browser=chrome --dev --watch",
     "test": "node --test tests/unit/*.test.js",

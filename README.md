@@ -2,7 +2,7 @@
 
 A Chrome and Firefox extension that deals with the parts of a video you do not want to see: intros, recaps, sponsors, filler, gore, horror and explicit scenes. It works on YouTube, Netflix, Prime Video, Disney+, Crunchyroll, HBO Max, Paramount+, Twitch VODs and most sites with an HTML5 player. No account and no server of its own; AI is optional.
 
-**[Türkçe kurulum](#türkçe)** · [Install](#install) · [Features](#features) · [Development](#development-setup)
+**[Türkçe kurulum](#türkçe)** · [Install](#install) · [Features](#features) · [Development](#development-setup) · [Privacy](PRIVACY.md)
 
 ## Install
 
