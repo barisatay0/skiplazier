@@ -31,19 +31,25 @@ import { segmentId, formatTimestamp, frameSampleTimes, parseTimeToSeconds } from
 (function SkipLazierContentScript() {
   'use strict';
 
-  /**
-   * Helper function to sanitize user input for HTML string interpolation (XSS defense).
-   * @param {string} str
-   * @returns {string}
-   */
-  function escapeHTML(str) {
-    if (!str) return '';
-    return String(str)
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#39;');
+  /** Create a DOM element without HTML string interpolation. */
+  function el(tag, attrs = {}, ...children) {
+    const node = document.createElement(tag);
+    for (const [key, value] of Object.entries(attrs)) {
+      if (value == null || value === false) continue;
+      if (key === 'className') node.className = value;
+      else node.setAttribute(key, value === true ? '' : value);
+    }
+    for (const child of children.flat()) {
+      if (child == null || child === false) continue;
+      node.append(child instanceof Node ? child : document.createTextNode(String(child)));
+    }
+    return node;
+  }
+
+  /** Parse a trusted static SVG icon string without using innerHTML. */
+  function svgNode(markup) {
+    const doc = new DOMParser().parseFromString(markup, 'image/svg+xml');
+    return document.importNode(doc.documentElement, true);
   }
 
   // =========================================================================
@@ -635,22 +641,19 @@ import { segmentId, formatTimestamp, frameSampleTimes, parseTimeToSeconds } from
   `;
 
   /** Build a card and put it into the player. */
-  function showCard(seg, { className, title, button, buttonClass, extra = '', bottom = 80, body }) {
+  function showCard(seg, { className, title, button, buttonClass, extra = null, bottom = 80, body = null }) {
     const cat = CATEGORIES[seg.category];
     const card = createShadowContainer();
     card.style.cssText = `${themeVars(prefs.theme)};bottom:${bottom}px`;
-    card.shadowRoot.innerHTML = `
-      <style>${CARD_CSS}</style>
-      <div class="ss-card ${className}" role="status">
-        <div class="ss-icon" style="background: ${cat.color}">${cat.svg}</div>
-        <div class="ss-body">
-          <div class="ss-title">${escapeHTML(title[0].toLocaleUpperCase(t.language) + title.slice(1))}</div>
-          ${body || (seg.label ? `<div class="ss-desc" title="${escapeHTML(t(seg.label))}">${escapeHTML(t(seg.label))}</div>` : '')}
-        </div>
-        <button class="ss-action ${buttonClass}" type="button">${button}</button>
-        ${extra}
-      </div>
-    `;
+
+    const style = el('style', {}, CARD_CSS);
+    const icon = el('div', { className: 'ss-icon', style: `background: ${cat.color}` }, svgNode(cat.svg));
+    const titleEl = el('div', { className: 'ss-title' }, title[0].toLocaleUpperCase(t.language) + title.slice(1));
+    const bodyContent = body || (seg.label ? el('div', { className: 'ss-desc', title: t(seg.label) }, t(seg.label)) : null);
+    const bodyEl = el('div', { className: 'ss-body' }, titleEl, bodyContent);
+    const actionBtn = el('button', { className: `ss-action ${buttonClass}`, type: 'button' }, button);
+    const cardEl = el('div', { className: `ss-card ${className}`, role: 'status' }, icon, bodyEl, actionBtn, extra);
+    card.shadowRoot.replaceChildren(style, cardEl);
 
     // Players react to clicks and keys anywhere on them, e.g. with pause
     for (const type of ['click', 'dblclick', 'mousedown', 'mouseup', 'pointerdown', 'pointerup', 'keydown', 'keyup']) {
@@ -670,7 +673,10 @@ import { segmentId, formatTimestamp, frameSampleTimes, parseTimeToSeconds } from
 
   const categoryName = (seg) => t(CATEGORIES[seg.category].label).toLocaleLowerCase(t.language);
   const closeButton = (label) =>
-    `<button class="ss-close" type="button" title="${escapeHTML(label)}" aria-label="${escapeHTML(label)}">×</button>`;
+    el('button', { className: 'ss-close', type: 'button', title: label, 'aria-label': label }, '×');
+  const progressBar = (color) =>
+    el('div', { className: 'ss-progress', style: `background: ${color}` });
+  const keyButton = (label, key) => [label, ' ', el('kbd', {}, key)];
 
   /** Reference to the current toast element (only one at a time) */
   let currentToast = null;
@@ -690,9 +696,9 @@ import { segmentId, formatTimestamp, frameSampleTimes, parseTimeToSeconds } from
     const toast = showCard(seg, {
       className: 'ss-toast',
       title: t('Skipped {name} · {time}', { name: categoryName(seg), time: formatDuration(duration) }),
-      button: `${t('Undo')} <kbd>U</kbd>`,
+      button: keyButton(t('Undo'), 'U'),
       buttonClass: 'ss-undo',
-      extra: `<div class="ss-progress" style="background: ${color}"></div>`,
+      extra: progressBar(color),
     });
     toast.shadowRoot.querySelector('.ss-undo').addEventListener('click', () => {
       dismissToast();
@@ -732,7 +738,7 @@ import { segmentId, formatTimestamp, frameSampleTimes, parseTimeToSeconds } from
     effectCard = showCard(seg, {
       className: 'ss-effect', title, button, buttonClass: 'ss-stop-effect',
       // A hidden picture needs its explanation for as long as it is hidden
-      extra: action === 'hide' ? '' : `<div class="ss-progress" style="background: ${CATEGORIES[seg.category].color}"></div>`,
+      extra: action === 'hide' ? null : progressBar(CATEGORIES[seg.category].color),
     });
     const card = effectCard;
     card.shadowRoot.querySelector('.ss-progress')?.addEventListener('animationend', () => card.remove());
@@ -764,8 +770,8 @@ import { segmentId, formatTimestamp, frameSampleTimes, parseTimeToSeconds } from
     mark.card = showCard(seg, {
       className: 'ss-mark',
       title: t('Part starts at {time}', { time: formatTimestamp(mark.from) }),
-      body: `<div class="ss-desc">${escapeHTML(t('Play or jump to where it ends'))}</div>`,
-      button: `${t('Ends here')} <kbd>⇧A</kbd>`,
+      body: el('div', { className: 'ss-desc' }, t('Play or jump to where it ends')),
+      button: keyButton(t('Ends here'), '⇧A'),
       buttonClass: 'ss-primary ss-mark-end',
       extra: closeButton(t('Cancel')),
     });
@@ -781,12 +787,12 @@ import { segmentId, formatTimestamp, frameSampleTimes, parseTimeToSeconds } from
     if (endTime - startTime < 1) return;
     mark.card.remove();
 
-    const options = Object.values(CATEGORIES).map(({ id, label }) => `<option value="${id}">${escapeHTML(t(label))}</option>`);
+    const options = Object.values(CATEGORIES).map(({ id, label }) => el('option', { value: id }, t(label)));
     const { videoId } = mark;
     const card = showCard({ category: 'filler', startTime, endTime }, {
       className: 'ss-mark',
       title: `${formatTimestamp(startTime)}–${formatTimestamp(endTime)}`,
-      body: `<select aria-label="${escapeHTML(t('What is it?'))}">${options.join('')}</select>`,
+      body: el('select', { 'aria-label': t('What is it?') }, options),
       button: t('Save'),
       buttonClass: 'ss-primary ss-mark-save',
       extra: closeButton(t('Cancel')),
@@ -796,7 +802,7 @@ import { segmentId, formatTimestamp, frameSampleTimes, parseTimeToSeconds } from
     select.addEventListener('change', () => {
       const icon = card.shadowRoot.querySelector('.ss-icon');
       icon.style.background = CATEGORIES[select.value].color;
-      icon.innerHTML = CATEGORIES[select.value].svg;
+      icon.replaceChildren(svgNode(CATEGORIES[select.value].svg));
     });
     card.shadowRoot.querySelector('.ss-close').addEventListener('click', cancelMark);
     card.shadowRoot.querySelector('.ss-mark-save').addEventListener('click', async () => {
@@ -835,7 +841,7 @@ import { segmentId, formatTimestamp, frameSampleTimes, parseTimeToSeconds } from
     const prompt = showCard(seg, {
       className: 'ss-prompt-card',
       title,
-      button: `${t('Skip {time}', { time: formatDuration(seg.endTime - seg.startTime) })} <kbd>⇧S</kbd>`,
+      button: keyButton(t('Skip {time}', { time: formatDuration(seg.endTime - seg.startTime) }), '⇧S'),
       buttonClass: 'ss-primary ss-prompt-btn',
       extra: closeButton(t('Keep watching')),
       bottom: currentToast ? 140 : 80, // Above a toast that is still showing
@@ -1121,47 +1127,46 @@ import { segmentId, formatTimestamp, frameSampleTimes, parseTimeToSeconds } from
     }
 
     const duration = activeVideo.duration;
-    let markerStyles = `
-      <style>
-        :host {
-          position: absolute;
-          inset: 0;
-          width: 100%;
-          height: 100%;
-          pointer-events: none;
-          z-index: 9999;
-          display: block;
-        }
+    const style = el('style', {}, `
+      :host {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        pointer-events: none;
+        z-index: 9999;
+        display: block;
+      }
 
-        .ss-markers-track {
-          position: absolute;
-          inset: 0;
-          width: 100%;
-          height: 100%;
-          pointer-events: none;
-        }
+      .ss-markers-track {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        pointer-events: none;
+      }
 
-        .ss-marker-item {
-          position: absolute;
-          top: 0;
-          bottom: 0;
-          height: 100%;
-          min-height: 6px;
-          pointer-events: auto;
-          cursor: pointer;
-          border-radius: 2px;
-          box-shadow: 0 0 0 1px rgb(0 0 0 / 0.55);
-          transition: transform 0.15s ease, filter 0.15s ease;
-        }
+      .ss-marker-item {
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        height: 100%;
+        min-height: 6px;
+        pointer-events: auto;
+        cursor: pointer;
+        border-radius: 2px;
+        box-shadow: 0 0 0 1px rgb(0 0 0 / 0.55);
+        transition: transform 0.15s ease, filter 0.15s ease;
+      }
 
-        .ss-marker-item:hover {
-          transform: scaleY(1.5);
-          filter: brightness(1.15);
-          z-index: 10000;
-        }
-      </style>
-      <div class="ss-markers-track">
-    `;
+      .ss-marker-item:hover {
+        transform: scaleY(1.5);
+        filter: brightness(1.15);
+        z-index: 10000;
+      }
+    `);
+
+    const track = el('div', { className: 'ss-markers-track' });
 
     segments.forEach((seg, index) => {
       if (actionFor(seg, prefs) === 'off') return;
@@ -1171,28 +1176,21 @@ import { segmentId, formatTimestamp, frameSampleTimes, parseTimeToSeconds } from
       const widthPct = Math.max(0.5, endPct - startPct);
 
       const titleText = `${t(cat.label)} ${formatTimestamp(seg.startTime)}–${formatTimestamp(seg.endTime)}${seg.label ? `: ${seg.label}` : ''}`;
-
-      markerStyles += `
-        <div class="ss-marker-item"
-             data-index="${index}"
-             style="left: ${startPct}%; width: ${widthPct}%; background: ${cat.color};"
-             title="${escapeHTML(titleText)}">
-        </div>
-      `;
-    });
-
-    markerStyles += `</div>`;
-    timelineMarkersEl.shadowRoot.innerHTML = markerStyles;
-
-    // Attach click listeners to markers so clicking them seeks to segment start
-    timelineMarkersEl.shadowRoot.querySelectorAll('.ss-marker-item').forEach((item) => {
+      const item = el('div', {
+        className: 'ss-marker-item',
+        'data-index': index,
+        style: `left: ${startPct}%; width: ${widthPct}%; background: ${cat.color};`,
+        title: titleText,
+      });
       item.addEventListener('click', (e) => {
         e.stopPropagation();
         e.preventDefault();
-        const seg = segments[item.dataset.index];
-        if (seg && activeVideo) jumpTo(seg.startTime);
+        if (activeVideo) jumpTo(seg.startTime);
       });
+      track.appendChild(item);
     });
+
+    timelineMarkersEl.shadowRoot.replaceChildren(style, track);
   }
 
   function removeTimelineMarkers() {
